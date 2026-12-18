@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     OPENROUTER_API_KEY: str = ""
     GROQ_API_KEY: str = ""
     GEMINI_API_KEY: str = ""
+    ANTHROPIC_API_KEY: str = ""
+    CASE_CLAUDE_ENABLED: bool = False
+    CASE_CLAUDE_MODEL: str = ""
+    CASE_CLAUDE_TIMEOUT_SECONDS: float = 90.0
+    CASE_CLAUDE_MAX_TOKENS: int = 12000
+    CASE_AUDIO_MAX_MB: int = 100
     # WhatsApp uses its own provider path so patient-support traffic cannot
     # consume the casesheet service's concurrency slots or circuit breakers.
     # `openrouter/free` is suitable for prototyping; approved knowledge is

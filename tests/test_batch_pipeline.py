@@ -469,6 +469,15 @@ class BatchPipelineTests(unittest.TestCase):
         payload = _map_draft_to_encounter("P-1", "D-1", None, draft)
         self.assertEqual(payload["sgp_pulse_table"][0]["pitta"], "severe")
 
+    def test_erp_payload_maps_patient_identity_phone(self):
+        payload = _map_draft_to_encounter(
+            "P-1",
+            "D-1",
+            None,
+            {"patient_identity": {"phone": "5551234567"}},
+        )
+        self.assertEqual(payload["mobile"], "5551234567")
+
     def test_finalize_blocks_active_or_unreviewed_batch(self):
         progress = {
             "batch_2": {

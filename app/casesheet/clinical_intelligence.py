@@ -479,9 +479,17 @@ def normalize_bp(value: Any) -> Optional[str]:
 SECTION_SCHEMA: Dict[str, Dict[str, Any]] = {
     "patient_identity": {
         "patient_name": "str", "age": "num", "gender": "str",
-        "phone": "str", "patient_id": "str", "op_number": "str",
+        "phone": "str", "mobile": "str", "patient_id": "str",
+        "op_number": "str", "blood_group": "str",
+        "appointment_id": "str", "visit_type": "str",
+        "language_detected": "str",
     },
-    "encounter_context": {"visit_type": "str", "notes": "str"},
+    "encounter_context": {
+        "encounter_date_text": "str", "encounter_time_text": "str",
+        "department": "str", "specialty": "str", "case_type": "str",
+        "source": "str", "consent_verified": "free",
+        "payment_context": "str", "appointment_context": "str", "notes": "str",
+    },
     "chief_complaint": {
         "summary": "str", "complaints": "str_dict_list",
         "_item_keys": {"complaint", "ayurvedic_name", "duration", "site",
@@ -520,7 +528,9 @@ SECTION_SCHEMA: Dict[str, Dict[str, Any]] = {
         "height_cm": "num", "weight_kg": "num", "bp": "bp",
         "pulse_rate": "str", "temperature": "str",
         "wrist_cm": "num", "waist_cm": "num", "fore_arm_cm": "num",
-        "hip_cm": "num", "spo2": "num", "bmi": "num",
+        "hip_cm": "num", "spo2": "str", "bmi": "num",
+        "respiratory_rate": "str", "blood_sugar": "str",
+        "blood_group": "str", "pain_score": "str", "notes": "str",
     },
     "general_examination": {
         "built": "str", "nourishment": "str", "pallor": "str",
@@ -568,7 +578,9 @@ SECTION_SCHEMA: Dict[str, Dict[str, Any]] = {
     "treatment_and_background": {"goals": "str_list", "background": "str",
                                  "education": "str", "notes": "str"},
     "assessment_and_plan": {
-        "diagnosis": "str", "summary": "str", "plan": "free",
+        "diagnosis": "str", "allopathic_diagnosis": "str_list",
+        "ayurvedic_diagnosis": "str", "integrated_clinical_impression": "str",
+        "summary": "str", "plan": "free",
         "follow_up": "str", "advice": "str_list",
     },
     "prescription_sheet": {"medicines": "str_dict_list", "diet_plan": "free",

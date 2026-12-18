@@ -13,7 +13,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from app.config.database import Base
 from app.orientation.models import OrientationSession, OrientationParticipant
 from app.events.logger import EventLog
-from app.casesheet.models import CasesheetSession, CasesheetDraft
+from app.casesheet.models import (
+    CasesheetSession,
+    CasesheetDraft,
+    CasesheetTranscriptRevision,
+)
 
 config = context.config
 

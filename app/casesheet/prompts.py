@@ -189,16 +189,28 @@ WHISPER_INITIAL_PROMPTS: dict[str, str] = {
     ),
 }
 
+# Faster-Whisper's initial_prompt is lexical context, not a system-instruction channel.
+_WHISPER_CLINICAL_CONTEXT = (
+    "English clinical dictation; Sanskrit and Ayurvedic terms: Vata, Pitta, Kapha, "
+    "Prakriti, Vikriti, Agni, Ama, Nadi Pariksha, Panchakarma."
+)
+_WHISPER_SGP_MEDICINES = (
+    "SGP medicines: APD, ATHEROLYZIN, MIGRANONE, IMUMODULIN, BIOTIN, ALLOWYN, "
+    "SYNGEN, D-TOX, NEUROTROPIN, CAG Nuts, RESERVE, CISSUES, QUADRANGULARIES."
+)
+_WHISPER_SGP_PROCEDURES = (
+    "Therapies: Abhyanga, Virechana, Vamana, Basti, Nasya, Swedana, "
+    "Greeva Vasti, Kati Vasti, Gandusham, Nithya Virechana (NVK), "
+    "Prathivaara Virechana (PVVK), Anutailam."
+)
+
 WHISPER_AMBIENT_PROMPT = (
-    _AYU_BASE + _MEDICAL_BASE + _MEDICINE_BASE + _PANCHAKARMA_BASE +
-    "Full clinical consultation. Doctor dictating patient identity, chief complaint, "
-    "history of present illness, past medical surgical family personal menstrual history, "
-    "vitals, general and systemic examination, investigation reports, pulse diagnosis nadi pariksha, "
-    "Ayurvedic assessment, SGP supplements medicines doses, Panchakarma procedures, detox decoctions, "
-    "exercises yoga, treatment plan, assessment and plan, prescription sheet. "
-    "System codes CVS GIT IS PAN KUB PRO RT LB GB LIV SS LSCS LISI RB OBG. "
-    "SGP medicines: APD ATHEROLYZIN MIGRANONE IMUMODULIN BIOTIN ALLOWYN SYNGEN D-TOX NEUROTROPIN "
-    "CAG Nuts RESERVE CISSUES QUADRANGULARIES."
+    f"{_WHISPER_CLINICAL_CONTEXT} "
+    "Consultation topics: symptoms, history, examination, vitals, investigations, "
+    "diagnoses, medicines, therapies, diet, exercise, and follow-up. "
+    "Common terms: BP, PR, RR, SpO2, CBC, ESR, CRP, HbA1c, LFT, RFT, ECG. "
+    "Pulse codes: LI, SI, LISI, CVS, RB, GIT, IS, PAN, PRO, LB, GB, LIV, RT, "
+    f"SS, KUB, LSCS, OBG. {_WHISPER_SGP_MEDICINES} {_WHISPER_SGP_PROCEDURES}"
 )
 
 # The product records one bounded monologue at a time.  Giving speech-to-text
@@ -206,26 +218,22 @@ WHISPER_AMBIENT_PROMPT = (
 # procedure names and terse Nadi codes) before the segmenter ever sees text.
 WHISPER_BATCH_PROMPTS: dict[int, str] = {
     1: (
-        _MEDICAL_BASE
-        + "Batch one: patient identity, encounter type, chief complaint, HPI, past medical and surgical history, "
-        "current medicines, allergies, family history, personal history, menstrual/obstetric history, follow-up."
+        "English clinical dictation: patient identity, symptoms, medical and surgical "
+        "history, medicines, allergies, family and personal history, menstrual history, "
+        "and follow-up. Common terms: BP, PR, RR, SpO2, CBC, ESR, CRP, HbA1c, LFT, "
+        f"RFT, ECG; doses: mg, mcg, ml, OD, BD, TDS, QID. {_WHISPER_SGP_MEDICINES}"
     ),
     2: (
-        _AYU_BASE
-        + _MEDICAL_BASE
-        + "Batch two: vitals, general examination, systemic examination, investigation reports, Nadi Pariksha and Ayurvedic assessment. "
-        "Pulse codes: LI, SI, LISI, CVS, RB, GIT, IS, PAN, PRO, LB, GB, LIV, RT, SS, KUB, LSCS, OBG. "
-        "Keep LI, SI and LISI distinct. Doshas Vata Pitta Kapha, shorthand V P K, mild to moderate, moderate to severe. "
-        "Greeva is not relevant in this batch."
+        f"{_WHISPER_CLINICAL_CONTEXT} Vitals, examination, investigations, and "
+        "Nadi Pariksha. Terms: BP, PR, RR, SpO2, CBC, ESR, CRP, HbA1c, LFT, RFT, ECG. "
+        "Pulse codes: LI, SI, LISI, CVS, RB, GIT, IS, PAN, PRO, LB, GB, LIV, RT, "
+        "SS, KUB, LSCS, OBG; doshas: Vata, Pitta, Kapha; shorthand: V, P, K."
     ),
     3: (
-        _AYU_BASE
-        + _MEDICINE_BASE
-        + _PANCHAKARMA_BASE
-        + "Batch three: SGP supplements and doses, in-clinic Physiological Recalibration Protocol procedures, home detox remedies, "
-        "exercise/yoga, treatment background, diagnoses, diet and follow-up plan. "
-        "Procedure names include Virechana, Vamana, Abhyanga, Greeva Vasti, Kati Vasti, Basti, Swedana. "
-        "Home remedies include NVK, PVVK, Gandusham, Anutailam, Fennel Water, Rice Soup, Tapioca Soup, Barley Soup, Raagi Soup."
+        f"{_WHISPER_CLINICAL_CONTEXT} {_WHISPER_SGP_MEDICINES} "
+        f"{_WHISPER_SGP_PROCEDURES} Supplements and doses, therapies, home remedies, "
+        "diet, exercise, diagnosis, and follow-up. Detox terms: Fennel Water, Rice "
+        "Soup, Tapioca Soup, Barley Soup, Raagi Soup, Jowar Soup."
     ),
 }
 
@@ -691,11 +699,12 @@ needs_doctor_confirmation note; never drop the medicine.
 - plexin -> PLEXIN
 
 Extraction Rules:
-1. "weeks" must ALWAYS be an 8-element array representing Week 1 through Week 8.
-2. Titration ("quarter half one titration"): 1st active week="1/4", 2nd active week="1/2", 3rd active week onwards="1".
-3. Start Week ("starting week 2"): Weeks before start week are marked as "--" (inactive).
-4. Reserve/SOS: weeks=["Reserve", "Reserve", "Reserve", "Reserve", "Reserve", "Reserve", "Reserve", "Reserve"].
-5. Dose & Frequency Mapping:
+1. "weeks" must ALWAYS be an 8-element array representing Week 1 through Week 8; use an empty string for any week whose dose was not specified.
+2. Expand a titration into week cells only when the doctor explicitly dictates the titration and its duration.
+3. Set "start_week" only when dictated. For an explicit later start, mark earlier weeks "--" and leave unspecified later weeks empty.
+4. For Reserve/SOS medicines, record the dictated dose/frequency/remarks; leave week cells empty unless a week-by-week reserve schedule was explicitly dictated.
+5. Never infer an 8-week duration, repeat a single dose across weeks, or assume a missing start week is week 1.
+6. Dose & Frequency Mapping:
    - "twice daily" / "BID" / "morning and evening" -> frequency="1-0-1", dose_morning="1", dose_evening="1", times_per_day=2.
    - "thrice daily" / "TDS" / "morning afternoon night" -> frequency="1-1-1", dose_morning="1", dose_afternoon="1", dose_night="1", times_per_day=3.
    - "once daily" / "OD" / "morning" -> frequency="1-0-0", dose_morning="1", times_per_day=1.
@@ -716,7 +725,7 @@ Schema:
     "dose_evening": "string | null",
     "dose_night": "string | null",
     "weeks": ["string", "string", "string", "string", "string", "string", "string", "string"],
-    "start_week": "string | null",
+    "start_week": "string | null (only when dictated)",
     "duration": "string | null",
     "timing": "before_food | after_food | empty_stomach | bedtime | null",
     "remarks": "string | null",
@@ -760,9 +769,9 @@ Expected JSON:
     "dose_afternoon": null,
     "dose_evening": null,
     "dose_night": null,
-    "weeks": ["--", "1/4", "1/2", "1", "1", "1", "1", "1"],
+    "weeks": ["--", "", "", "", "", "", "", ""],
     "start_week": "2",
-    "duration": "7 weeks",
+    "duration": null,
     "timing": "empty_stomach",
     "remarks": null,
     "needs_doctor_confirmation": []
@@ -778,9 +787,9 @@ Expected JSON:
     "dose_afternoon": null,
     "dose_evening": null,
     "dose_night": null,
-    "weeks": ["1", "1", "1", "1", "1", "1", "1", "1"],
-    "start_week": "1",
-    "duration": "8 weeks",
+    "weeks": ["", "", "", "", "", "", "", ""],
+    "start_week": null,
+    "duration": null,
     "timing": "empty_stomach",
     "remarks": "Soaked overnight",
     "needs_doctor_confirmation": []
@@ -796,8 +805,8 @@ Expected JSON:
     "dose_afternoon": null,
     "dose_evening": null,
     "dose_night": null,
-    "weeks": ["Reserve", "Reserve", "Reserve", "Reserve", "Reserve", "Reserve", "Reserve", "Reserve"],
-    "start_week": "1",
+    "weeks": ["", "", "", "", "", "", "", ""],
+    "start_week": null,
     "duration": null,
     "timing": null,
     "remarks": "As needed SOS for nerve pain",
@@ -1814,10 +1823,20 @@ Return JSON schema:
   "erp_field_summaries": {
     "chief_complaint": "string",
     "anamnesis": "string",
+    "patient_op_number": "string",
+    "visit_type": "string",
+    "encounter_context_notes": "string",
     "vpk_dominance": "string",
     "pulse_diagnosis": "string",
     "ayurvedic_diagnosis": "string",
+    "ayurvedic_assessment": "string",
+    "assessment_summary": "string",
+    "treatment_background": "string",
     "allopathic_diagnosis": "string",
+    "bmi": "number | null",
+    "spo2": "string",
+    "blood_sugar": "string",
+    "pain_score": "string",
     "general_examination": "string",
     "systemic_examination": "string",
     "sgp_rx": "string",
@@ -1832,6 +1851,7 @@ Return JSON schema:
     "investigations_advised": "string",
     "personal_history_diet": "string",
     "personal_history_sleep": "string",
+    "personal_history_details": "string",
     "past_medical_history": "string",
     "family_history": "string",
     "allergies": "string",
@@ -1927,8 +1947,12 @@ Return JSON schema:
 {
   "chief_complaint": "string",
   "anamnesis": "string",
+  "patient_op_number": "string",
+  "visit_type": "string",
+  "encounter_context_notes": "string",
   "height_cm": "number | null",
   "weight_kg": "number | null",
+  "bmi": "number | null",
   "wrist_cm": "number | null",
   "waist_cm": "number | null",
   "fore_arm_cm": "number | null",
@@ -1937,9 +1961,15 @@ Return JSON schema:
   "bp": "string",
   "pr": "string",
   "rr": "string",
+  "spo2": "string",
+  "blood_sugar": "string",
+  "pain_score": "string",
   "vpk_dominance": "string",
   "pulse_diagnosis": "string",
   "ayurvedic_diagnosis": "string",
+  "ayurvedic_assessment": "string",
+  "assessment_summary": "string",
+  "treatment_background": "string",
   "allopathic_diagnosis": "string",
   "general_examination": "string",
   "systemic_examination": "string",
@@ -1953,6 +1983,7 @@ Return JSON schema:
   "investigations_advised": "string",
   "personal_history_diet": "string",
   "personal_history_sleep": "string",
+  "personal_history_details": "string",
   "past_medical_history": "string",
   "family_history": "string",
   "allergies": "string",
@@ -2036,10 +2067,14 @@ VALID_SECTIONS = set(SECTION_PROMPTS.keys())
 NON_AUDIO_SECTIONS = COMPOSER_SECTIONS | QUALITY_SECTIONS
 
 ERP_FIELD_MAPPING_RULES: dict[str, str] = {
-    "chief_complaint": "Use chief_complaint.summary or final_case_sheet.erp_field_summaries.chief_complaint.",
-    "anamnesis": "Use anamnesis.summary plus symptom timeline.",
+    "chief_complaint": "Use chief_complaint.summary plus complaint details (onset, duration, site, laterality, severity, pain grade, and Ayurvedic name) when present.",
+    "anamnesis": "Preserve anamnesis.summary, timeline, notes, onset, progression, associated symptoms, and relevant history.",
+    "patient_op_number": "Use patient_identity.op_number; do not replace the canonical patient or appointment link.",
+    "visit_type": "Use patient_identity.visit_type; do not confuse this with the Ayurvedic/Allopathic/Integrated case_type.",
+    "encounter_context_notes": "Preserve encounter_context.encounter_date_text, encounter_time_text, department, specialty, source, payment_context, appointment_context, and notes, plus patient_identity.language_detected and any reported appointment_id.",
     "height_cm": "Use vitals_anthropometry.height_cm.",
     "weight_kg": "Use vitals_anthropometry.weight_kg.",
+    "bmi": "Use vitals_anthropometry.bmi only when explicitly present in the extracted section.",
     "wrist_cm": "Use vitals_anthropometry.wrist_cm.",
     "waist_cm": "Use vitals_anthropometry.waist_cm.",
     "fore_arm_cm": "Use vitals_anthropometry.fore_arm_cm.",
@@ -2048,28 +2083,35 @@ ERP_FIELD_MAPPING_RULES: dict[str, str] = {
     "bp": "Use vitals_anthropometry.bp.",
     "pr": "Use vitals_anthropometry.pulse_rate.",
     "rr": "Use vitals_anthropometry.respiratory_rate.",
-    "vpk_dominance": "Use pulse_diagnosis.overall_vpk.dominance or ayurvedic_assessment_extended.vpk_dominance.",
-    "pulse_diagnosis": "Summarize pulse_diagnosis.systems (each system row: system code, vata/pitta/kapha severity) and overall_vpk.",
-    "ayurvedic_diagnosis": "Use assessment_and_plan.ayurvedic_diagnosis or ayurvedic_assessment_extended.ayurvedic_diagnosis.",
+    "spo2": "Use vitals_anthropometry.spo2.",
+    "blood_sugar": "Use vitals_anthropometry.blood_sugar.",
+    "pain_score": "Use vitals_anthropometry.pain_score.",
+    "vpk_dominance": "Use pulse_diagnosis.overall_vpk.dominance or ayurvedic_assessment_extended.dominance.",
+    "pulse_diagnosis": "Preserve pulse_diagnosis.summary and summarize systems (system code, vata/pitta/kapha severity) and overall_vpk.",
+    "ayurvedic_diagnosis": "Use assessment_and_plan.ayurvedic_diagnosis or ayurvedic_assessment_extended.ayurvedic_diagnosis only when explicitly present; do not reclassify a generic diagnosis.",
+    "ayurvedic_assessment": "Preserve ayurvedic_assessment_extended.prakriti, vikriti, dominance, samprapti, notes, and summary.",
+    "assessment_summary": "Use assessment_and_plan.diagnosis, integrated_clinical_impression, summary, advice, and plan.diet_advice.general; exclude structured plan fields mapped elsewhere.",
+    "treatment_background": "Preserve treatment_and_background.goals, background, education, notes, and assessment_and_plan.plan.medications_summary / therapies_summary.",
     "allopathic_diagnosis": "Join assessment_and_plan.allopathic_diagnosis.",
     "general_examination": "Compact summary of general_examination findings (built, nourishment, orientation, clinical signs).",
     "systemic_examination": "Compact summary of systemic_examination fields only. Do not include needs_doctor_confirmation text.",
     "sgp_rx": "Summarize ayurvedic_supplements: each medicine name with start_week, dose, frequency.",
     "allopathic_medicines": "Summarize treatment_and_background.current_medications and medication_history allopathic medicines.",
-    "panchakarma": "Summarize panchakarma.sessions with procedure, session_count, status, oils. Use the clinic's current nomenclature 'Physiological Recalibration Protocol' in the summary text (do not write the old term 'Panchakarma').",
-    "detox_procedures": "Summarize detox_procedures.detox_items with name, quantity, frequency, timing.",
-    "exercises_yoga": "Summarize exercises_yoga.exercises with name, frequency, remarks.",
+    "panchakarma": "Preserve panchakarma.sessions or summary and assessment_and_plan.plan.panchakarma_summary, including name/procedure, details, frequency, duration, instructions, remarks, and quantity. Use the clinic's current nomenclature 'Physiological Recalibration Protocol' in the summary text (do not write the old term 'Panchakarma').",
+    "detox_procedures": "Preserve detox_procedures.detox_items or procedures and summary, including name, details, quantity, frequency, duration, instructions, and remarks.",
+    "exercises_yoga": "Preserve exercises_yoga.exercises and summary, including name, repetitions, frequency, duration, instructions, and remarks.",
     "home_remedies": "Use assessment_and_plan.plan.home_remedies.",
     "diet_include": "Use assessment_and_plan.plan.diet_advice.include.",
     "diet_exclude": "Use assessment_and_plan.plan.diet_advice.exclude.",
     "lifestyle_advice": "Use assessment_and_plan.plan.lifestyle_advice.",
     "investigations_advised": "Use investigation_reports.investigations_advised and assessment_and_plan.plan.investigations.",
-    "personal_history_diet": "Use personal_history.diet and personal_history.diet_details.",
-    "personal_history_sleep": "Use personal_history.sleep_hours or personal_history.sleep_quality.",
-    "past_medical_history": "Use past_medical_history.medical.",
-    "family_history": "Use family_history_detailed.family_conditions or past_medical_history.family_history.",
+    "personal_history_diet": "Use personal_history.diet.",
+    "personal_history_sleep": "Preserve both personal_history.sleep_hours and personal_history.sleep_quality when present.",
+    "personal_history_details": "Preserve personal_history.appetite, bowel, occupation, stress, exercise, and addictions.",
+    "past_medical_history": "Use past_medical_history.conditions and summary.",
+    "family_history": "Use family_history_detailed.conditions and summary.",
     "allergies": "Use allergy_history.allergies plus past_medical_history.allergies.",
-    "follow_up": "Use assessment_and_plan.plan.follow_up. Also check followup_details.next_visit_date.",
+    "follow_up": "Use assessment_and_plan.follow_up, assessment_and_plan.plan.follow_up, and followup_details.next_visit, followup_notes, and advised_after.",
     "followup_doc": "Use followup_details.followup_doc_name and followup_details.followup_doc_contact.",
     "prognosis": "Use assessment_and_plan.prognosis.",
     "notes": "Store final_case_sheet.case_sheet_markdown plus full JSON backup.",
@@ -2217,8 +2259,10 @@ The user prompt contains a continuous DOCTOR MONOLOGUE DICTATION covering Ayurve
 {_SGP_PROCEDURE_KNOWLEDGE}
 
 CLINICAL BOUNDARY DEFINITIONS FOR EACH SECTION:
-1. "ayurvedic_supplements": SGP Canonical Herbal Medicines prescribed (APD, ATHEROLYZIN, MIGRANONE, IMUMODULIN, NEUROTROPIN, LITHO, D-TOX, etc.), dosage ("1/4", "1/2", "1"), frequency ("BID", "QD", "TID"), and 8-week titration matrix array.
-   - FRACTION NORMALIZATION: When the doctor says "half" or "half instead of one" or "half tablet" as a dose, store it as "1/2" in weeks[] and dose fields.
+1. "ayurvedic_supplements": SGP Canonical Herbal Medicines prescribed (APD, ATHEROLYZIN, MIGRANONE, IMUMODULIN, NEUROTROPIN, LITHO, D-TOX, etc.), with dictated dose, frequency, and week schedule.
+   - FRACTION NORMALIZATION: When the doctor says "half" or "half instead of one" or "half tablet" as a dose, store it as "1/2" in dose fields; add it to weeks[] only when the week schedule is explicitly stated.
+   - The weeks array must have eight entries; use empty strings for unspecified weeks. Do not copy one dose across weeks or infer an eight-week duration.
+   - Set start_week only when dictated; never default it to week 1.
 2. "panchakarma": ONLY in-clinic Ayurvedic physical therapy sessions performed by a therapist (Abhyanga, Swedana, Basti, Nasya, Virechana, Shirodhara, Januvasthi, Greeva Vasthi, Kati Vasthi, Pizhichil, Njavara, Udwarthana, etc.), session counts, and medicated oils/ingredients.
    - NOMENCLATURE: In every output VALUE (procedure summaries, remarks, names) write "Physiological Recalibration Protocol" wherever the old term "Panchakarma" would appear. The JSON key stays "panchakarma".
    - STRICT RULE: Do NOT put Gandusham, Nithya Virechana, Prathivaara Virechana, Anutailam, Fennel Tea, herbal soups, or any home-use detox item here. Those belong ONLY in "detox_procedures".
@@ -2246,8 +2290,8 @@ Return ONLY a valid JSON object whose top-level keys are EXACTLY:
       "name": string (canonical SGP name e.g. APD, ATHEROLYZIN, MIGRANONE, IMUMODULIN, NEUROTROPIN, LITHO, D-TOX),
       "dose": string|null (ALWAYS convert spoken fractions: "half"→"1/2", "quarter"→"1/4", "one"→"1"),
       "frequency": string|null (e.g. "BID", "QD", "TID"),
-      "start_week": string|null (default "1"),
-      "weeks": [string] (8-element list with normalized fractions e.g. ["1/4", "1/2", "1", "1", "1", "1", "1", "1"])
+      "start_week": string|null (only when dictated),
+      "weeks": [string] (8 entries; empty string for any unspecified week)
     }}
   ]
 - "panchakarma": {{

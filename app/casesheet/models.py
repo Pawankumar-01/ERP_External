@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Optional
 
-from sqlalchemy import String, DateTime, JSON, Text, Index, ForeignKey, func
+from sqlalchemy import String, DateTime, JSON, Text, Index, ForeignKey, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.config.database import Base
@@ -14,6 +14,8 @@ class SessionStatus(str, Enum):
     ACTIVE     = "ACTIVE"
     PAUSED     = "PAUSED"
     PROCESSING = "PROCESSING"
+    TRANSCRIPT_REVIEW = "TRANSCRIPT_REVIEW"
+    SECTION_REVIEW = "SECTION_REVIEW"
     FINALIZING = "FINALIZING"
     FINALIZED  = "FINALIZED"
     FAILED     = "FAILED"
@@ -57,3 +59,28 @@ class CasesheetDraft(Base):
                                                   server_default=func.now(), onupdate=func.now())
 
     session: Mapped["CasesheetSession"] = relationship(back_populates="draft")
+
+
+class CasesheetTranscriptRevision(Base):
+    __tablename__ = "casesheet_transcript_revisions"
+    __table_args__ = (
+        UniqueConstraint("session_id", "revision", name="uq_transcript_session_revision"),
+        Index("ix_transcript_session_created", "session_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    session_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("casesheet_sessions.id"), nullable=False
+    )
+    revision: Mapped[int] = mapped_column(nullable=False)
+    original_transcript: Mapped[str] = mapped_column(Text, nullable=False)
+    edited_transcript: Mapped[str] = mapped_column(Text, nullable=False)
+    segments: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
