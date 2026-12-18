@@ -1,14 +1,3 @@
-"""
-Configuration / Settings
-─────────────────────────
-All secrets read from environment variables.
-Use .env file for local development — never commit it.
-
-Integration variables added in this version:
-  - ERP_WEBHOOK_SECRET   : shared secret for ERPNext → FastAPI webhooks
-  - ERP_TIMEOUT          : per-request timeout for ERP API calls
-  - ERP_MAX_RETRIES      : max retry attempts on transient failures
-"""
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
@@ -17,71 +6,93 @@ from typing import List
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
-    # ─── App ─────────────────────────────────────────────────────────────────
     APP_ENV:    str = "development"
     SECRET_KEY: str = "change-me-in-production"
 
-    # ─── Database ─────────────────────────────────────────────────────────────
     DATABASE_URL: str = (
         "postgresql+asyncpg://postgres:password@localhost:5432/hospital_automation"
     )
 
-    # ─── LiveKit Cloud ─────────────────────────────────────────────────────────
     LIVEKIT_API_KEY:      str = "your-livekit-api-key"
     LIVEKIT_API_SECRET:   str = "your-livekit-api-secret"
     LIVEKIT_URL:          str = "wss://your-project.livekit.cloud"
     LIVEKIT_WEBHOOK_SECRET: str = "your-livekit-webhook-secret"
 
-    # ─── ERPNext Integration ───────────────────────────────────────────────────
-    # Base URL of your Frappe/ERPNext instance (no trailing slash)
     ERPNEXT_BASE_URL:   str = "https://your-site.frappe.cloud"
 
-    # API Key + Secret from ERPNext User → API Access → Generate Keys
-    # The user must have System Manager or a custom role with DocType permissions
     ERPNEXT_API_KEY:    str = "your-erpnext-api-key"
     ERPNEXT_API_SECRET: str = "your-erpnext-api-secret"
 
-    # Shared secret used to verify inbound webhooks FROM ERPNext → FastAPI
-    # Set the same value in ERPNext Webhook → Secret
     ERP_WEBHOOK_SECRET: str = "your-erp-webhook-secret"
 
-    # HTTP client tuning
-    ERP_TIMEOUT:     int = 15    # seconds per request
-    ERP_MAX_RETRIES: int = 3     # attempts before giving up
+    ERP_TIMEOUT:     int = 15
+    ERP_MAX_RETRIES: int = 3
 
-    #Whatsapp
     WHATSAPP_TOKEN: str
     WHATSAPP_PHONE_ID: int
+    WHATSAPP_VERIFY_TOKEN: str = "sgp_whatsapp_verify_token_2026"
     FRONTEND_BASE_URL: str = "http://localhost:8001"
 
-    # ─── CORS ─────────────────────────────────────────────────────────────────
-    # Production CORS origins - never use wildcard in production
     CORS_ORIGINS: List[str] = [
         "http://localhost:3000",
         "http://localhost:8000",
-        "http://localhost:5500",  # For local development
-        "https://your-production-domain.com",  # Replace with actual domain
+        "http://localhost:5500",
+        "https://your-production-domain.com",
     ]
     
-    # Additional security settings
     CORS_ALLOW_CREDENTIALS: bool = True
     CORS_ALLOW_METHODS: List[str] = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
     CORS_ALLOW_HEADERS: List[str] = ["*"]
 
-    # ─── Caching ───────────────────────────────────────────────────────────────────
-    # Redis configuration for caching
     REDIS_URL: str = "redis://localhost:6379/0"
-    CACHE_TTL: int = 3600  # 1 hour default TTL
+    CACHE_TTL: int = 3600
     ENABLE_CACHE: bool = True
 
-    # ─── Orientation Business Rules ───────────────────────────────────────────
-    # Minimum fraction of session duration a participant must watch
-    ORIENTATION_COMPLETION_THRESHOLD: float = 0.70   # 70 %
+    ORIENTATION_COMPLETION_THRESHOLD: float = 0.70
 
-    # ─── AI Casesheet ─────────────────────────────────────────────────────────────
     OPENROUTER_API_KEY: str = ""
     GROQ_API_KEY: str = ""
+    GEMINI_API_KEY: str = ""
+    ANTHROPIC_API_KEY: str = ""
+    CASE_CLAUDE_ENABLED: bool = False
+    CASE_CLAUDE_MODEL: str = ""
+    CASE_CLAUDE_TIMEOUT_SECONDS: float = 90.0
+    CASE_CLAUDE_MAX_TOKENS: int = 12000
+    CASE_AUDIO_MAX_MB: int = 100
+    # WhatsApp uses its own provider path so patient-support traffic cannot
+    # consume the casesheet service's concurrency slots or circuit breakers.
+    # `openrouter/free` is suitable for prototyping; approved knowledge is
+    # always retained as a deterministic fallback when the free route is busy.
+    WHATSAPP_LLM_MODEL: str = "openrouter/free"
+    WHATSAPP_LLM_MAX_TOKENS: int = 500
+    WHATSAPP_LLM_TIMEOUT_SECONDS: float = 30.0
     LLM_MODEL: str = "google/gemma-4-31b-it:free"
+
+    # ── Clinical Extraction Intelligence (CEI) knobs ────────────────────
+    # CASE_SANITIZE: deterministic post-processing of every LLM extraction
+    #                (normalize units/severity, strip internal keys, dedupe).
+    CASE_SANITIZE: bool = True
+    # CASE_VERIFY_EXTRACTIONS: after first-pass extraction, run a second-pass
+    #                LLM "clinical reviewer" that cross-checks every fact
+    #                against the source transcript (hallucination & recall).
+    CASE_VERIFY_EXTRACTIONS: bool = True
+    # CASE_VERIFY_FALLBACK_GAPS: after verify, run a targeted "fill gaps"
+    #                pass to recover facts the first pass missed.
+    CASE_VERIFY_FALLBACK_GAPS: bool = True
+    # CASE_EMBED_VARIANT_EXAMPLES: inline "patient said X / Y / Z → canonical
+    #    fact" few-shot examples into section prompts so the model maps many
+    #    phrasings onto stable values.
+    CASE_EMBED_VARIANT_EXAMPLES: bool = True
+    # CASE_APPLY_NOMENCLATURE: enforce clinic nomenclature renames in every
+    #    LLM output (e.g. Panchakarma → "Physiological Recalibration
+    #    Protocol"). JSON keys are never renamed, only display text.
+    CASE_APPLY_NOMENCLATURE: bool = True
+
+    # Disabled-by-default capture of private evaluation artifacts. The capture
+    # directory is never mounted as a FastAPI static directory.
+    CASE_EVAL_CAPTURE_ENABLED: bool = False
+    CASE_EVAL_CAPTURE_ROOT: str = "var/casesheet_evaluation"
+    CASE_EVAL_CAPTURE_MAX_AUDIO_MB: int = 100
 
 
 
