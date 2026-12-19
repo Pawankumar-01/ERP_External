@@ -1906,12 +1906,6 @@ async def _extract_consultation_background(
     try:
         result = await claude_casesheet_service.extract_sections(transcript)
         sections = result["sections"]
-        evidence, review_notes = _validate_consultation_evidence(
-            sections=sections,
-            evidence=result["evidence"],
-            needs_review=result["needs_review"],
-            transcript=transcript,
-        )
 
         async with AsyncSessionLocal() as db:
             session_res = await db.execute(
@@ -1949,11 +1943,6 @@ async def _extract_consultation_background(
             current = dict(draft_row.draft or {})
             next_revision = _draft_revision(current) + 1
             section_meta = dict(current.get("_section_meta") or {})
-            review_sections = {
-                item["section"] for item in review_notes
-                if isinstance(item, dict)
-                and item.get("section") in CONSULTATION_SECTIONS
-            }
             populated_sections = set()
             for section in CONSULTATION_SECTIONS:
                 section_data = sections[section]
@@ -1974,7 +1963,7 @@ async def _extract_consultation_background(
                     populated_sections.add(section)
                 section_meta[section] = {
                     "source": "claude",
-                    "status": "needs_review" if section in review_sections else "mapped",
+                    "status": "mapped",
                     "transcript_revision": transcript_revision,
                     "draft_revision": next_revision,
                     "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -1987,8 +1976,6 @@ async def _extract_consultation_background(
             raw_transcripts["consultation"] = transcript
             current["_raw_transcripts"] = raw_transcripts
             current["_section_meta"] = section_meta
-            current["_extraction_evidence"] = evidence
-            current["_extraction_review_notes"] = review_notes
             current["_draft_revision"] = next_revision
             current["_workflow"] = {
                 "type": "consultation_v1",
@@ -1996,7 +1983,7 @@ async def _extract_consultation_background(
                 "transcript_revision": transcript_revision,
                 "draft_revision": next_revision,
                 "review_status": "pending",
-                "required_review_sections": sorted(populated_sections | review_sections),
+                "required_review_sections": sorted(populated_sections),
                 "reviewed_sections": [],
             }
             current["prescription_sheet"] = _synthesize_prescription_sheet(current)
@@ -2054,126 +2041,6 @@ def _has_clinical_content(value: Any) -> bool:
             if not str(key).startswith("_")
         )
     return True
-
-
-def _resolve_populated_field_path(value: Any, field_path: str) -> bool:
-    path = field_path.strip()
-    if not path or not re.fullmatch(
-        r"[^.\[\]]+(?:\[\d+\])*(?:\.[^.\[\]]+(?:\[\d+\])*)*",
-        path,
-    ):
-        return False
-
-    for token in re.findall(r"\[\d+\]|[^.\[\]]+", path):
-        if token.startswith("["):
-            if not isinstance(value, (list, tuple)):
-                return False
-            index = int(token[1:-1])
-            if index >= len(value):
-                return False
-            value = value[index]
-        else:
-            if not isinstance(value, dict) or token not in value:
-                return False
-            value = value[token]
-    return _has_clinical_content(value)
-
-
-def _populated_field_paths(value: Any, prefix: str = "") -> set[str]:
-    if isinstance(value, dict):
-        paths = set()
-        for key, item in value.items():
-            if str(key).startswith("_"):
-                continue
-            child_path = f"{prefix}.{key}" if prefix else str(key)
-            paths.update(_populated_field_paths(item, child_path))
-        return paths
-    if isinstance(value, (list, tuple)):
-        paths = set()
-        for index, item in enumerate(value):
-            paths.update(_populated_field_paths(item, f"{prefix}[{index}]"))
-        return paths
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return set()
-    return {prefix} if prefix else set()
-
-
-def _validate_consultation_evidence(
-    *,
-    sections: Dict[str, Any],
-    evidence: Any,
-    needs_review: Any,
-    transcript: str,
-) -> tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
-    review_notes = [
-        {
-            "section": item["section"],
-            "reason": item["reason"].strip(),
-        }
-        for item in needs_review
-        if isinstance(item, dict)
-        and item.get("section") in CONSULTATION_SECTIONS
-        and isinstance(item.get("reason"), str)
-        and item["reason"].strip()
-    ]
-    verified_evidence: List[Dict[str, Any]] = []
-    evidenced_sections = set()
-    unverified_sections = set()
-    evidenced_paths: Dict[str, set[str]] = {}
-
-    for item in evidence:
-        if not isinstance(item, dict):
-            continue
-        section = item.get("section")
-        field_path = item.get("field_path")
-        quote = item.get("source_quote")
-        if section not in CONSULTATION_SECTIONS:
-            continue
-        if (
-            isinstance(field_path, str)
-            and field_path.strip()
-            and _resolve_populated_field_path(
-                sections.get(section), field_path
-            )
-            and isinstance(quote, str)
-            and quote.strip()
-            and llm_service._is_grounded_segment(quote, transcript)
-        ):
-            verified_evidence.append(item)
-            evidenced_sections.add(section)
-            evidenced_paths.setdefault(section, set()).add(field_path.strip())
-        else:
-            review_notes.append(
-                {
-                    "section": section,
-                    "reason": "Claude supplied evidence that could not be verified in the transcript",
-                }
-            )
-            unverified_sections.add(section)
-
-    for section in CONSULTATION_SECTIONS:
-        populated_paths = _populated_field_paths(sections.get(section))
-        missing_paths = populated_paths - evidenced_paths.get(section, set())
-        if not missing_paths:
-            continue
-        if section not in evidenced_sections and section in unverified_sections:
-            continue
-        if section not in evidenced_sections:
-            review_notes.append(
-                {
-                    "section": section,
-                    "reason": "No verifiable transcript evidence was returned for this populated section",
-                }
-            )
-        else:
-            review_notes.append(
-                {
-                    "section": section,
-                    "reason": "Some populated fields have no verifiable transcript evidence",
-                }
-            )
-
-    return verified_evidence, review_notes
 
 
 async def _process_audio_background(session_id: str, section: str, audio_bytes: bytes, language: Optional[str]) -> None:

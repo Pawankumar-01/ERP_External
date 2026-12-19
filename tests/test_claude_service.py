@@ -29,8 +29,6 @@ class ClaudeCasesheetServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_extracts_validated_structured_sections_without_network(self):
         payload = {
             "sections": {section: {} for section in CONSULTATION_SECTIONS},
-            "evidence": [],
-            "needs_review": [],
         }
         request_payload = {}
 
@@ -64,7 +62,7 @@ class ClaudeCasesheetServiceTests(unittest.IsolatedAsyncioTestCase):
                 "Doctor dictation.", client=client
             )
         self.assertEqual(set(result["sections"]), set(CONSULTATION_SECTIONS))
-        self.assertEqual(result["evidence"], [])
+        self.assertEqual(set(result), {"sections", "usage"})
         self.assertEqual(
             result["usage"],
             {
@@ -84,6 +82,8 @@ class ClaudeCasesheetServiceTests(unittest.IsolatedAsyncioTestCase):
         )
 
         schema = _tool_schema()
+        self.assertEqual(set(schema["properties"]), {"sections"})
+        self.assertEqual(schema["required"], ["sections"])
         for section in CONSULTATION_SECTIONS:
             description = schema["properties"]["sections"]["properties"][section][
                 "description"
@@ -95,8 +95,6 @@ class ClaudeCasesheetServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_recovers_text_json_output_when_tool_input_is_missing_sections(self):
         text_payload = json.dumps({
             "sections": {section: {} for section in CONSULTATION_SECTIONS},
-            "evidence": [],
-            "needs_review": [],
         })
 
         async with httpx.AsyncClient(
@@ -117,8 +115,6 @@ class ClaudeCasesheetServiceTests(unittest.IsolatedAsyncioTestCase):
         payload = {
             "output": {
                 "sections": {section: {} for section in CONSULTATION_SECTIONS},
-                "evidence": [],
-                "needs_review": [],
             }
         }
 
@@ -139,8 +135,6 @@ class ClaudeCasesheetServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_missing_or_unexpected_sections(self):
         payload = {
             "sections": {"unexpected": {}},
-            "evidence": [],
-            "needs_review": [],
         }
 
         async with httpx.AsyncClient(

@@ -39,23 +39,18 @@ SOURCE AND ACCURACY RULES:
   recommended-but-not-started medicines.
 - Preserve legitimate Sanskrit, local-language, and other non-English clinical
   terms. Do not reject valid terms because of their script. If a phrase is
-  genuinely unintelligible, leave the affected value empty and flag it for review.
+  genuinely unintelligible, leave the affected value empty for the doctor to review.
 - For an explicit self-correction, use the corrected value only when the
   correction is clear. If values remain conflicting or ambiguous, do not choose;
-  flag the issue in needs_review.
+  leave the affected value empty for the doctor to review.
 - Do not copy example facts or schema text into patient data. Section examples
   describe format only.
 - Map facts only to relevant sections and fields. Use an empty object for a
   section with no supported facts. Do not repeat the entire transcript in
   unrelated sections.
-- For each populated leaf field, provide an exact transcript quote in evidence.
-  field_path is relative to its section, uses dot-separated object keys and
-  zero-based [index] notation for arrays, and must identify that populated field.
-- Flag unclear terms, contradictory values, or missing/uncertain evidence in
-  needs_review. Never resolve a clinical ambiguity by guessing.
 
-Return the required structured tool input only. Do not recommend treatment or
-make clinical decisions.
+Return the mapped sections only. The doctor will review and correct the case
+sheet before submission. Do not recommend treatment or make clinical decisions.
 """
 
 
@@ -80,33 +75,8 @@ def _tool_schema() -> dict[str, Any]:
                 "required": list(CONSULTATION_SECTIONS),
                 "additionalProperties": False,
             },
-            "evidence": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "section": {"type": "string"},
-                        "field_path": {"type": "string"},
-                        "source_quote": {"type": "string"},
-                    },
-                    "required": ["section", "field_path", "source_quote"],
-                    "additionalProperties": False,
-                },
-            },
-            "needs_review": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "section": {"type": "string"},
-                        "reason": {"type": "string"},
-                    },
-                    "required": ["section", "reason"],
-                    "additionalProperties": False,
-                },
-            },
         },
-        "required": ["sections", "evidence", "needs_review"],
+        "required": ["sections"],
         "additionalProperties": False,
     }
 
@@ -232,8 +202,8 @@ class ClaudeCasesheetService:
                 {
                     "name": _TOOL_NAME,
                     "description": (
-                        "Return the structured casesheet sections and exact "
-                        "transcript evidence for each populated field."
+                        "Map the doctor-reviewed consultation transcript into "
+                        "the relevant casesheet sections."
                     ),
                     "input_schema": _tool_schema(),
                 }
@@ -324,14 +294,8 @@ class ClaudeCasesheetService:
         if any(not isinstance(value, dict) for value in sections.values()):
             raise RuntimeError("Claude returned a non-object casesheet section")
 
-        evidence = output.get("evidence")
-        needs_review = output.get("needs_review")
-        if not isinstance(evidence, list) or not isinstance(needs_review, list):
-            raise RuntimeError("Claude response has invalid evidence or review metadata")
         return {
             "sections": sections,
-            "evidence": evidence,
-            "needs_review": needs_review,
             "usage": _normalize_usage(result.get("usage")),
         }
 
