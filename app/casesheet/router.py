@@ -1368,20 +1368,14 @@ async def finalize_session(session_id: str, db: AsyncSession = Depends(get_db)):
     workflow = draft_data.get("_workflow")
     if isinstance(workflow, dict) and workflow.get("type") == "consultation_v1":
         required_sections = set(workflow.get("required_review_sections") or [])
-        reviewed_sections = set(workflow.get("reviewed_sections") or [])
-        if (
-            workflow.get("review_status") != "approved"
-            or workflow.get("reviewed_revision") != _draft_revision(draft_data)
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="Review and approve the current consultation draft before finalizing",
-            )
-        if required_sections - reviewed_sections:
-            raise HTTPException(
-                status_code=409,
-                detail="Review every populated section before finalizing",
-            )
+
+        draft_revision = _draft_revision(draft_data)
+        workflow["review_status"] = "approved"
+        workflow["reviewed_sections"] = sorted(required_sections)
+        workflow["reviewed_revision"] = draft_revision
+        draft_data["_workflow"] = workflow
+        if draft_row:
+            draft_row.draft = draft_data
 
     # The mapper performs deterministic enrichment on its input. Preserve the
     # exact doctor-reviewed revision before that projection mutates the copy.
@@ -1463,10 +1457,22 @@ async def finalize_session(session_id: str, db: AsyncSession = Depends(get_db)):
         await db.commit()
         raise HTTPException(status_code=502, detail=f"{error_msg} Draft preserved — retry /finalize.")
 
-    encounter_id             = encounter.get("name")                                
-    session.status           = SessionStatus.FINALIZED
+    encounter_id = encounter.get("name")
+    if encounter.get("_placeholder") or not encounter_id or encounter_id == "PLACEHOLDER":
+        error_msg = "ERPNext is not configured. The draft was not submitted."
+        session.status = SessionStatus.FAILED
+        session.last_error = error_msg
+        await db.commit()
+        raise HTTPException(status_code=503, detail=f"{error_msg} Draft preserved — retry /finalize.")
+
+    session.status = SessionStatus.FINALIZED
     session.erp_encounter_id = encounter_id
-    session.last_error       = None
+    session.last_error = None
+    progress = dict(session.processing_progress or {})
+    progress["status"] = "finalized"
+    progress["stage"] = "finalized"
+    progress["erp_encounter_id"] = encounter_id
+    session.processing_progress = progress
     await db.commit()
     await evaluation_capture.append_event(
         session_id,

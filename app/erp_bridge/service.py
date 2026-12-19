@@ -431,9 +431,12 @@ class ERPBridgeService:
 
     async def create_encounter(self, encounter_data: Dict) -> Optional[Dict]:
         payload = {"doctype": DOCTYPE_ENCOUNTER, **encounter_data}
-        return await self._request(
+        response = await self._request(
             "POST", f"/api/resource/{DOCTYPE_ENCOUNTER}", data=payload
         )
+        if isinstance(response, dict) and response.get("_placeholder"):
+            raise RuntimeError("ERPNext is not configured")
+        return response
 
     async def get_encounter(self, encounter_id: str) -> Optional[Dict]:
         return await self._request(

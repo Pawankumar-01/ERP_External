@@ -92,6 +92,50 @@ class ClaudeCasesheetServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(BASE_RULES, description)
             self.assertNotIn(_SECTION_FOOTER, description)
 
+    async def test_recovers_text_json_output_when_tool_input_is_missing_sections(self):
+        text_payload = json.dumps({
+            "sections": {section: {} for section in CONSULTATION_SECTIONS},
+            "evidence": [],
+            "needs_review": [],
+        })
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _request: httpx.Response(
+                    200,
+                    json={"content": [{"type": "text", "text": text_payload}]},
+                )
+            )
+        ) as client:
+            result = await ClaudeCasesheetService().extract_sections(
+                "Doctor dictation.", client=client
+            )
+
+        self.assertEqual(set(result["sections"]), set(CONSULTATION_SECTIONS))
+
+    async def test_recovers_nested_sections_wrapper(self):
+        payload = {
+            "output": {
+                "sections": {section: {} for section in CONSULTATION_SECTIONS},
+                "evidence": [],
+                "needs_review": [],
+            }
+        }
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _request: httpx.Response(
+                    200,
+                    json={"content": [{"type": "tool_use", "name": "submit_casesheet", "input": payload}]},
+                )
+            )
+        ) as client:
+            result = await ClaudeCasesheetService().extract_sections(
+                "Doctor dictation.", client=client
+            )
+
+        self.assertEqual(set(result["sections"]), set(CONSULTATION_SECTIONS))
+
     async def test_rejects_missing_or_unexpected_sections(self):
         payload = {
             "sections": {"unexpected": {}},

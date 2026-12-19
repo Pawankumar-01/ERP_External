@@ -138,6 +138,42 @@ def _section_guidance(section: str) -> str:
     return guidance.strip()
 
 
+def _find_output_object(value: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(value, dict):
+        return None
+    if isinstance(value.get("sections"), dict):
+        return value
+    for key in ("output", "result", "data", "casesheet"):
+        nested = _find_output_object(value.get(key))
+        if nested:
+            return nested
+    for nested_value in value.values():
+        if isinstance(nested_value, dict):
+            found = _find_output_object(nested_value)
+            if found:
+                return found
+    return None
+
+
+def _parse_text_output(content: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(content, list):
+        return None
+    for item in content:
+        if not isinstance(item, dict) or item.get("type") != "text":
+            continue
+        text = str(item.get("text") or "").strip()
+        if text.startswith("```"):
+            text = "\n".join(text.split("\n")[1:-1]).strip()
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        found = _find_output_object(parsed)
+        if found:
+            return found
+    return None
+
+
 def _normalize_usage(usage: Any) -> dict[str, int]:
     if not isinstance(usage, dict):
         return {}
@@ -202,7 +238,7 @@ class ClaudeCasesheetService:
                     "input_schema": _tool_schema(),
                 }
             ],
-            "tool_choice": {"type": "tool", "name": _TOOL_NAME},
+            "tool_choice": {"type": "auto"},
             "messages": [
                 {
                     "role": "user",
@@ -233,7 +269,14 @@ class ClaudeCasesheetService:
                 response = await http_client.post(
                     ANTHROPIC_MESSAGES_URL, headers=headers, json=payload
                 )
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            provider_detail = response.text.strip()
+            raise RuntimeError(
+                f"Anthropic casesheet request failed with HTTP {response.status_code}: "
+                f"{provider_detail}"
+            ) from exc
 
         result = response.json()
         tool_use = next(
@@ -246,10 +289,27 @@ class ClaudeCasesheetService:
             ),
             None,
         )
-        if not tool_use or not isinstance(tool_use.get("input"), dict):
-            raise RuntimeError("Claude response did not contain structured casesheet output")
+        output = None
+        if tool_use and isinstance(tool_use.get("input"), dict):
+            output = _find_output_object(tool_use["input"])
+        if output is None:
+            output = _parse_text_output(result.get("content"))
+        if output is None:
+            response_shapes = []
+            for item in result.get("content", []):
+                if isinstance(item, dict):
+                    response_shapes.append({
+                        "type": item.get("type"),
+                        "name": item.get("name"),
+                        "input_keys": sorted(item.get("input", {}).keys())
+                        if isinstance(item.get("input"), dict) else [],
+                        "text_preview": str(item.get("text") or "")[:200],
+                    })
+            raise RuntimeError(
+                "Claude response has no sections object; response_shapes="
+                + json.dumps(response_shapes, ensure_ascii=False)
+            )
 
-        output = tool_use["input"]
         sections = output.get("sections")
         if not isinstance(sections, dict):
             raise RuntimeError("Claude response has no sections object")
