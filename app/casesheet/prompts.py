@@ -303,7 +303,7 @@ D-TOX | NEUROTROPIN | CAG Nuts | RESERVE | CISSUES | QUADRANGULARIES
 
 SGP System Codes for Pulse Diagnosis:
 CVS (cardiovascular) | GIT (gastrointestinal) | IS (immune system) | PAN (pancreas) |
-KUB (kidney ureter bladder) | PRO (prostate) | RT (respiratory tract) | LB (lower back) |
+KUB (kidney ureter bladder) | PRO (prostate) | RT (respiratory tract) | LB (left brain) |
 GB (gallbladder) | LIV (liver) | SS (skeletal system) | LSCS (lumbo sacro cranial) |
 LI (large intestine) | SI (small intestine) | LISI (combined large/small-intestine reading) |
 RB (reproductive bladder) | OBG (obstetrics gynecology)
@@ -540,7 +540,7 @@ Extraction Rules:
    - "Liver", "Liv" -> LIV
    - "KB", "KUP", "KUB" -> KUB
    - "vatha" -> Vata
-   - "Lower Back" -> LB
+   - "Left Brain" -> LB
 4. Compound & Range Severities:
    - "mild to moderate", "mild-mod" -> "mild_moderate"
    - "moderate to severe", "mod-sev" -> "moderate_severe"
@@ -700,15 +700,20 @@ needs_doctor_confirmation note; never drop the medicine.
 
 Extraction Rules:
 1. "weeks" must ALWAYS be an 8-element array representing Week 1 through Week 8; use an empty string for any week whose dose was not specified.
-2. Expand a titration into week cells only when the doctor explicitly dictates the titration and its duration.
-3. Set "start_week" only when dictated. For an explicit later start, mark earlier weeks "--" and leave unspecified later weeks empty.
+2. WEEK-WISE DOSES: put each dictated week's dose in its week cell, written as a plain amount ("1/8", "1/4", "1/2", "1", "2"). Spoken fractions: "one eighth"->"1/8", "one fourth"/"quarter"->"1/4", "half"->"1/2", "three fourth"->"3/4", "one"->"1".
+   The LAST dictated dose CONTINUES through all remaining weeks up to Week 8. Doctors say "from the third week" to mean "until the end of the program".
+   Example: "one fourth in the first week, half in the second week, one from the third week" -> weeks ["1/4","1/2","1","1","1","1","1","1"].
+   Example: "half twice daily in the first week and one twice daily from the second week" -> weeks ["1/2","1","1","1","1","1","1","1"].
+   Do NOT continue the dose when the doctor gave an explicit stop or limited duration ("for 4 weeks", "stop after week 3"): fill only those weeks and put the limit in "duration".
+3. Set "start_week" only when dictated. For an explicit later start, mark earlier weeks "--"; the dose dictated for the start week continues forward as in rule 2.
 4. For Reserve/SOS medicines, record the dictated dose/frequency/remarks; leave week cells empty unless a week-by-week reserve schedule was explicitly dictated.
-5. Never infer an 8-week duration, repeat a single dose across weeks, or assume a missing start week is week 1.
-6. Dose & Frequency Mapping:
-   - "twice daily" / "BID" / "morning and evening" -> frequency="1-0-1", dose_morning="1", dose_evening="1", times_per_day=2.
-   - "thrice daily" / "TDS" / "morning afternoon night" -> frequency="1-1-1", dose_morning="1", dose_afternoon="1", dose_night="1", times_per_day=3.
-   - "once daily" / "OD" / "morning" -> frequency="1-0-0", dose_morning="1", times_per_day=1.
-   - "bedtime" / "night" -> frequency="0-0-1", dose_night="1", times_per_day=1.
+5. Never invent a dose that was not dictated. If only a single dose with no weeks was dictated ("half twice daily"), leave "weeks" empty and use the dose fields. Never assume a missing start week is week 1.
+5a. Dose fields (dose_morning/dose_afternoon/dose_evening/dose_night) hold the per-intake amount of the FIRST dictated week (e.g. "1/4"), not a fixed "1". The "frequency" code (1-0-1 etc.) only says WHEN doses are taken.
+6. Frequency mapping (the code only; amounts come from rule 5a):
+   - "twice daily" / "BID" / "morning and evening" -> frequency="1-0-1", times_per_day=2, fill dose_morning and dose_evening.
+   - "thrice daily" / "TDS" / "morning afternoon night" -> frequency="1-1-1", times_per_day=3, fill dose_morning, dose_afternoon and dose_night.
+   - "once daily" / "OD" / "morning" -> frequency="1-0-0", times_per_day=1, fill dose_morning.
+   - "bedtime" / "night" / "HS" -> frequency="0-0-1", times_per_day=1, fill dose_night.
 6. Timing: Normalize to ["before_food", "after_food", "empty_stomach", "bedtime", null].
 
 Schema:
@@ -732,6 +737,10 @@ Schema:
     "needs_doctor_confirmation": ["string"]
   }
 ]
+
+FEW-SHOT EXAMPLE 1 (how doctors usually dictate week-wise titration):
+Dictation: "APD, one fourth twice daily in the first week, half twice daily in the second week, one twice daily from the third week. Syngen, half twice daily in the third week and one twice daily from the fourth week."
+Expected (abridged): APD -> frequency "1-0-1", times_per_day 2, dose_morning "1/4", dose_evening "1/4", start_week "1", weeks ["1/4","1/2","1","1","1","1","1","1"]; SYNGEN -> start_week "3", dose_morning "1/2", dose_evening "1/2", weeks ["--","--","1/2","1","1","1","1","1"].
 
 FEW-SHOT CLINICAL EXAMPLE (REAL DOCTOR PRESCRIPTION):
 
@@ -1423,7 +1432,12 @@ Extraction Rules:
 2. Lab & Diagnostic Tests Advised ("investigations"):
    - Extract any blood tests, lab panels, or scans ordered (e.g. "CBP", "ESR", "serum immunoglobulin", "X-ray lumbar spine").
 3. Diet Plan Weeks ("diet_plan_weeks"):
-   - "diet_type": Must be one of ["PAD", "KPD", "VPD", "PPD", null].
+   - "diet_type": Must be one of ["PPD", "PAD", "KPD", "KAD", "VPD", "VAD", null]
+     (PPD Pitta Pacifying, PAD Pitta Aggravating, KPD Kapha Pacifying, KAD Kapha Aggravating, VPD Vata Pacifying, VAD Vata Aggravating).
+     Set it ONLY when the doctor says the FULL diet name ("Pitta Pacifying Diet") or the exact code ("PPD"). NEVER guess.
+     If the doctor says only "Pitta diet", "Kapha diet", "Vata diet", "PKV diet" or similar, set diet_type null, copy the spoken phrase into diet_items,
+     and add a question to needs_doctor_confirmation such as "Which diet did you mean by 'Pitta diet' for weeks 1-2: Pitta Pacifying or Pitta Aggravating?".
+     Do not invent week ranges: when durations are missing or do not add up to the stated total, leave week_range null and ask in needs_doctor_confirmation.
    - "week_range": e.g. "1-3", "4", "1-8".
    - "diet_items": Specific spoken dietary instructions (e.g. "PAD with chillies", "light warm liquid diet").
 4. Diet Advice:
@@ -1451,7 +1465,7 @@ Schema:
     "diet_plan_weeks": [
       {
         "week_range": "string | null",
-        "diet_type": "PAD | KPD | VPD | PPD | null",
+        "diet_type": "PPD | PAD | KPD | KAD | VPD | VAD | null",
         "diet_items": "string | null",
         "notes": "string | null"
       }
@@ -1467,7 +1481,7 @@ Schema:
 FEW-SHOT CLINICAL EXAMPLE (REAL DOCTOR DICTATION):
 
 Dictation:
-"Assessment: Gridhrasi with Lumbar Radiculopathy. Plan: Advise CBP, ESR, and serum immunoglobulin. Diet: PAD for weeks 1 to 3, then VPD for week 4. Include warm water and green gram, exclude curd and cold water. Follow up after 4 weeks."
+"Assessment: Gridhrasi with Lumbar Radiculopathy. Plan: Advise CBP, ESR, and serum immunoglobulin. Diet: Pitta Aggravating Diet for weeks 1 to 3, then Vata Pacifying Diet for week 4. Include warm water and green gram, exclude curd and cold water. Follow up after 4 weeks."
 
 Expected JSON:
 {
@@ -1670,11 +1684,8 @@ Rules:
 - DIET PLAN EXTRACTION RULES:
   * Extract every diet entry the doctor mentions, even if spoken rapidly or in sequence.
   * "week_range": The specific week number or range (e.g. "01", "3", "4-6", "Week 1"). Use the spoken week number. If no week is mentioned, leave null.
-  * "diet_type": The canonical diet code spoken (PAD = Pitta Aggravating Diet, KPD = Kapha Pacifying Diet, VPD = Vata Pacifying Diet). Map:
-    - "PAD", "pitta aggravating" → "PAD"
-    - "KPD", "kapha pacifying" → "KPD"
-    - "VPD", "vata pacifying" → "VPD"
-    - "PPD", "pitta pacifying" → "PPD"
+  * "diet_type": Set ONLY from the FULL diet name or exact code spoken: "pitta pacifying diet"/PPD, "pitta aggravating diet"/PAD, "kapha pacifying diet"/KPD, "kapha aggravating diet"/KAD, "vata pacifying diet"/VPD, "vata aggravating diet"/VAD.
+    A bare "pitta diet" / "kapha diet" / "vata diet" must NOT be mapped: leave diet_type null and keep the spoken phrase in diet_items.
   * "diet_items": Any additional instructions the doctor gives for that week/diet (e.g. "with chillies", "no spice", "include barley").
   * "start_week": The week number to start this diet (if stated).
 
@@ -1695,7 +1706,7 @@ Schema:
   "diet_plan_weeks": [
     {
       "week_range": "string | null",
-      "diet_type": "PAD | KPD | VPD | PPD | string | null",
+      "diet_type": "PPD | PAD | KPD | KAD | VPD | VAD | string | null",
       "diet_items": "string | null",
       "start_week": "string | null"
     }
@@ -2213,7 +2224,7 @@ PULSE DIAGNOSIS EXTRACTION RULES:
   "VPK" = Vata AND Pitta AND Kapha -> set ALL THREE to the stated severity
   Single "V" = only Vata; Single "P" = only Pitta; Single "K" = only Kapha
 - SPOKEN SYSTEM ALIASES:
-  "Liver" / "Liv" -> LIV, "KB" / "KUB" -> KUB, "Pro" -> PRO, "SS" / "Skeletal" -> SS, "GB" -> GB, "LB" / "Lower Back" -> LB, "LSCS" -> LSCS, "LI" / "Large Intestine" -> LI, "SI" / "Small Intestine" -> SI, "LISI" -> LISI, "RB" -> RB, "OBG" -> OBG, "IS" -> IS, "GIT" -> GIT, "CVS" -> CVS, "PAN" -> PAN, "RT" -> RT.
+  "Liver" / "Liv" -> LIV, "KB" / "KUB" -> KUB, "Pro" -> PRO, "SS" / "Skeletal" -> SS, "GB" -> GB, "LB" / "Left Brain" -> LB, "LSCS" -> LSCS, "LI" / "Large Intestine" -> LI, "SI" / "Small Intestine" -> SI, "LISI" -> LISI, "RB" -> RB, "OBG" -> OBG, "IS" -> IS, "GIT" -> GIT, "CVS" -> CVS, "PAN" -> PAN, "RT" -> RT.
 - LOW SEVERITY ALIASES:
   "low V", "low P", "low K", "low VPK" -> set severity to "very_mild" for those doshas.
 
@@ -2275,11 +2286,7 @@ CLINICAL BOUNDARY DEFINITIONS FOR EACH SECTION:
 DIET PLAN EXTRACTION (assessment_and_plan.plan.diet_plan_weeks):
 - Extract EACH diet entry the doctor mentions as a separate object.
 - "week_range": The specific week number spoken (e.g. "1", "3", "4"). If the doctor says "week 3 KPD", week_range = "3".
-- "diet_type": The diet code (PAD, KPD, VPD, PPD). Map spoken phrases:
-  * "PAD", "pitta aggravating diet" → "PAD"
-  * "KPD", "kapha pacifying diet" → "KPD"
-  * "VPD", "vata pacifying diet" → "VPD"
-  * "PPD", "pitta pacifying diet" → "PPD"
+- "diet_type": Set ONLY from the FULL diet name or exact code spoken (PPD/PAD/KPD/KAD/VPD/VAD, e.g. "vata aggravating diet" → "VAD"). A bare "pitta diet" / "kapha diet" / "vata diet" must NOT be mapped: leave diet_type null and keep the spoken phrase in diet_items.
 - "diet_items": Any additional instructions or food items spoken for that week (e.g. "with chillies", "no spice", "include barley").
 - "start_week": The week number to start (if stated).
 
@@ -2322,7 +2329,7 @@ Return ONLY a valid JSON object whose top-level keys are EXACTLY:
       "lifestyle_advice": [string],
       "diet_advice": {{"include": [string], "exclude": [string]}},
       "diet_plan_weeks": [
-        {{"week_range": string|null, "diet_type": "PAD | KPD | VPD | PPD | string | null", "diet_items": string|null, "start_week": string|null}}
+        {{"week_range": string|null, "diet_type": "PPD | PAD | KPD | KAD | VPD | VAD | string | null", "diet_items": string|null, "start_week": string|null}}
       ],
       "follow_up": string|null
     }}
@@ -2504,7 +2511,7 @@ PULSE DIAGNOSIS EXTRACTION RULES:
   "CVS moderate Pitta and mild Kapha" -> system CVS with pitta "moderate", kapha "mild"
   "PRO moderate Vata" -> system PRO with vata "moderate"
 - SPOKEN SYSTEM ALIASES:
-  "Liver" / "Liv" -> LIV, "KB" / "KUB" -> KUB, "Pro" -> PRO, "SS" / "Skeletal" -> SS, "GB" -> GB, "LB" / "Lower Back" -> LB, "LSCS" -> LSCS, "LI" / "Large Intestine" -> LI, "SI" / "Small Intestine" -> SI, "LISI" -> LISI, "RB" -> RB, "OBG" -> OBG, "IS" -> IS, "GIT" -> GIT, "CVS" -> CVS, "PAN" -> PAN, "RT" -> RT.
+  "Liver" / "Liv" -> LIV, "KB" / "KUB" -> KUB, "Pro" -> PRO, "SS" / "Skeletal" -> SS, "GB" -> GB, "LB" / "Left Brain" -> LB, "LSCS" -> LSCS, "LI" / "Large Intestine" -> LI, "SI" / "Small Intestine" -> SI, "LISI" -> LISI, "RB" -> RB, "OBG" -> OBG, "IS" -> IS, "GIT" -> GIT, "CVS" -> CVS, "PAN" -> PAN, "RT" -> RT.
 - SEVERITY VOCABULARY (normalize exactly):
   "very mild" -> "very_mild"; "mild" -> "mild"; "mild to moderate" / "mild moderate" -> "mild_moderate"; "moderate" -> "moderate"; "moderate to severe" -> "moderate_severe"; "severe" -> "severe".
   Apply the SAME severity to EVERY dosha named in the phrase ("mild to moderate Pitta and mild Vata" -> pitta "mild_moderate", vata "mild").

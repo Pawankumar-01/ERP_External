@@ -437,8 +437,9 @@ class EncounterFieldContractTests(unittest.TestCase):
         self.assertIn("in two weeks", payload["follow_up"])
         self.assertIn("Synthetic follow-up note", payload["follow_up"])
         self.assertEqual(payload["sgp_supplements_table"][0]["quantity_mg"], "250 mg")
-        self.assertIn("Dosage: 1 tablet", payload["sgp_supplements_table"][0]["remarks_instructions"])
-        self.assertIn("Duration: two weeks", payload["sgp_supplements_table"][0]["remarks_instructions"])
+        # Dose and duration now have their own editable child-table columns.
+        self.assertEqual(payload["sgp_supplements_table"][0]["dose"], "1 tablet")
+        self.assertEqual(payload["sgp_supplements_table"][0]["duration"], "two weeks")
         self.assertEqual(
             [payload["sgp_supplements_table"][0][f"w{i}"] for i in range(1, 9)],
             [""] * 8,

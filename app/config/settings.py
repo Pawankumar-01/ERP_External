@@ -59,6 +59,15 @@ class Settings(BaseSettings):
     CASE_CLAUDE_TIMEOUT_SECONDS: float = 90.0
     CASE_CLAUDE_MAX_TOKENS: int = 12000
     CASE_AUDIO_MAX_MB: int = 100
+    # Deterministic post-ASR correction of SGP product/therapy vocabulary
+    # (app/casesheet/lexicon.json). Raw ASR text is always kept.
+    CASE_LEXICON_CORRECTION: bool = True
+    # Jobs run in-process; sessions stuck in PROCESSING longer than this are
+    # moved to a retryable state by the recovery sweep.
+    CASE_STALE_JOB_MINUTES: int = 20
+    CASE_RECOVERY_INTERVAL_SECONDS: int = 300
+    # Concurrent Whisper transcriptions (CPU/RAM bound).
+    CASE_TRANSCRIPTION_CONCURRENCY: int = 1
     # WhatsApp uses its own provider path so patient-support traffic cannot
     # consume the casesheet service's concurrency slots or circuit breakers.
     # `openrouter/free` is suitable for prototyping; approved knowledge is

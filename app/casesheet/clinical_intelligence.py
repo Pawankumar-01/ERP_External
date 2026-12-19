@@ -250,8 +250,8 @@ PULSE_SYSTEM_ALIASES: Dict[str, str] = {
     "prostate": "PRO",
     "prostate reproductive": "PRO",
     "lb": "LB",
-    "lungs": "LB",
-    "lower back": "LB",
+    "left brain": "LB",
+    "l b": "LB",
     "gb": "GB",
     "gallbladder": "GB",
     "gall bladder": "GB",
@@ -1604,7 +1604,12 @@ def enrich_protocol_item(item: Any) -> Any:
     new_item = dict(item)
     name = str(new_item.get("name") or new_item.get("procedure")
                or new_item.get("item_name") or "").strip()
-    doctor_instr = str(new_item.get("instructions") or new_item.get("remarks") or "").strip()
+    doctor_instr = str(
+        new_item.get("instructions")
+        or new_item.get("preparation_instructions")
+        or new_item.get("remarks")
+        or ""
+    ).strip()
     cat, canon = classify_protocol_item(f"{name} {doctor_instr}")
     if not canon:
         return new_item

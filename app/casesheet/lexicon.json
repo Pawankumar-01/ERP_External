@@ -1,0 +1,351 @@
+{
+  "_doc": "Post-ASR correction lexicon. tier=auto rewrites the transcript; tier=suggest only flags. 'after' = regex that must follow the match (e.g. a dose); 'near' = regex that must appear within 80 chars either side. preserve_case=true copies the matched word's initial case (for ordinary words); product names use the canonical casing as written.",
+  "dose_after": "[\\s,:.\\-]*(?:one|half|quarter|eighth|fourth|1/|\\d|tab|tablet|twice|once|thrice)",
+  "rules": [
+    {
+      "canonical": "APD",
+      "variants": [
+        "apidi",
+        "a p d",
+        "a.p.d"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "ATHEROLYZIN",
+      "variants": [
+        "ethralysin",
+        "ethralysine",
+        "ethrolyzin",
+        "ethero",
+        "atherolyzine",
+        "atherolysin",
+        "atherolysine",
+        "ethylizine",
+        "ethylizin",
+        "athero lizin",
+        "athero lysin"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "MIGRANONE",
+      "variants": [
+        "migranine",
+        "migranol",
+        "migranon",
+        "migrone"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "MIGRANONE",
+      "variants": [
+        "migrant",
+        "migrants"
+      ],
+      "tier": "auto",
+      "after": "@dose_after"
+    },
+    {
+      "canonical": "IMUMODULIN",
+      "variants": [
+        "immunomodulin",
+        "immunodulin",
+        "imumoduline",
+        "immu modulin",
+        "imd",
+        "i m d",
+        "i.m.d"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "BIOTIN",
+      "variants": [
+        "bio",
+        "biotine",
+        "bio tin"
+      ],
+      "tier": "auto",
+      "after": "@dose_after"
+    },
+    {
+      "canonical": "ALLOWYN",
+      "variants": [
+        "allowin",
+        "alowyn",
+        "allo win",
+        "allowine"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "ALLOWYN",
+      "variants": [
+        "ap"
+      ],
+      "tier": "suggest",
+      "after": "@dose_after",
+      "note": "Could be ALLOWYN (prescribing order) or APD"
+    },
+    {
+      "canonical": "SYNGEN",
+      "variants": [
+        "sengen",
+        "singen",
+        "syngin",
+        "singin",
+        "syn gen",
+        "sin gen"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "D-TOX",
+      "variants": [
+        "detox",
+        "dtox",
+        "d tox",
+        "dee tox",
+        "detox tab"
+      ],
+      "tier": "auto",
+      "after": "@dose_after"
+    },
+    {
+      "canonical": "NEUROTROPIN",
+      "variants": [
+        "neurotropine",
+        "neurotrophin",
+        "neuro tropin",
+        "neuro trophin"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "CAG Nuts",
+      "variants": [
+        "kag nuts",
+        "c a g nuts",
+        "cag nut"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "RESERVE",
+      "variants": [
+        "reserw",
+        "reserv"
+      ],
+      "tier": "auto",
+      "match_canonical": false
+    },
+    {
+      "canonical": "CISSUES",
+      "variants": [
+        "c issues",
+        "sishues",
+        "cissue",
+        "cisues"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "CISSUES",
+      "variants": [
+        "cures"
+      ],
+      "tier": "suggest",
+      "near": "remed|turmeric|oil|soup|procedure|nutex",
+      "note": "Possible CISSUES product mis-heard"
+    },
+    {
+      "canonical": "QUADRANGULARIES",
+      "variants": [
+        "quadrangularis",
+        "quadrangulary"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Nithya Virechana",
+      "variants": [
+        "nita virechana",
+        "nitya virechana",
+        "nithya virechan",
+        "nitha virechana",
+        "neetha virechana"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Prathivaara Virechana",
+      "variants": [
+        "prathivara virechana",
+        "pratibara virechana",
+        "prathivaara virechan"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Gandusham",
+      "variants": [
+        "gandusha",
+        "gandoosha",
+        "gandush"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Kati Vasthi",
+      "variants": [
+        "kativasti",
+        "kati vasti",
+        "kati basti",
+        "katibasti",
+        "kativasthi",
+        "kati vasthi"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Januvasthi",
+      "variants": [
+        "januvasti",
+        "janu basti",
+        "janu vasthi",
+        "janu vasti"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Greeva Vasthi",
+      "variants": [
+        "greeva basti",
+        "greeva vasti",
+        "greevavasthi"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Anutailam",
+      "variants": [
+        "anu thailam",
+        "anu tailam",
+        "anutail",
+        "anu thaila"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Nutex Oil",
+      "variants": [
+        "niutex oil",
+        "nu tex oil",
+        "nutex oil"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Swedana",
+      "variants": [
+        "swedanam",
+        "swedhana"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Zandu Balm",
+      "variants": [
+        "zandabarman",
+        "zanda barman",
+        "zandu barm",
+        "zandabalm"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Shelcal",
+      "variants": [
+        "shalkal",
+        "shelkal",
+        "shalcal"
+      ],
+      "tier": "auto"
+    },
+    {
+      "canonical": "Kapha",
+      "variants": [
+        "kafa",
+        "kaffa",
+        "kapa",
+        "kaphaa"
+      ],
+      "tier": "auto",
+      "preserve_case": true
+    },
+    {
+      "canonical": "Kapha diet",
+      "variants": [
+        "kaphadite",
+        "kaphadiet",
+        "kafadite"
+      ],
+      "tier": "auto",
+      "preserve_case": true
+    },
+    {
+      "canonical": "Vata diet",
+      "variants": [
+        "vatadite",
+        "vatadiet"
+      ],
+      "tier": "auto",
+      "preserve_case": true
+    },
+    {
+      "canonical": "Pitta diet",
+      "variants": [
+        "pittadite",
+        "pittadiet"
+      ],
+      "tier": "auto",
+      "preserve_case": true
+    },
+    {
+      "canonical": "icterus",
+      "variants": [
+        "interest"
+      ],
+      "tier": "auto",
+      "preserve_case": true,
+      "near": "pallor|lymphadenopathy|clubbing|cyanosis|oedema|edema|nourished|built",
+      "before": "no\\s+"
+    },
+    {
+      "canonical": "RB",
+      "variants": [
+        "right brain"
+      ],
+      "tier": "auto",
+      "near": "moderate|mild|severe|vata|pitta|kapha|kafa"
+    }
+  ],
+  "fuzzy_names": {
+    "ATHEROLYZIN": [
+      "atherolyzin"
+    ],
+    "IMUMODULIN": [
+      "imumodulin",
+      "immunomodulin"
+    ],
+    "NEUROTROPIN": [
+      "neurotropin"
+    ],
+    "QUADRANGULARIES": [
+      "quadrangularies"
+    ]
+  },
+  "fuzzy_threshold": 0.85
+}

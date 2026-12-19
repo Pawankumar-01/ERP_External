@@ -22,7 +22,8 @@ from app.casesheet.models import (
     CasesheetTranscriptRevision,
     SessionStatus,
 )
-from app.casesheet.transcription import transcribe_audio
+from app.casesheet.lexicon import correct_transcript
+from app.casesheet.transcription import transcribe_audio, transcribe_audio_detailed
 from app.casesheet.claude_service import (
     CONSULTATION_SECTIONS,
     claude_casesheet_service,
@@ -88,6 +89,8 @@ class PendingSessionItem(BaseModel):
     patient_name:            Optional[str]
     doctor_id:               str
     status:                  str
+    workflow:                Optional[str] = None
+    processing_stage:        Optional[str] = None
     last_error:              Optional[str]
     completed_sections_count: int
     total_sections:          int
@@ -187,6 +190,12 @@ class SGPEncounterSupplement(TypedDict):
     w7: str
     w8: str
     frequency: str
+    dose: str
+    timing: str
+    duration: str
+    department: str
+    indication: str
+    instructions: str
     remarks_instructions: str
 
 
@@ -266,6 +275,12 @@ class CasesheetEncounterPayload(TypedDict):
     rx_quick_summary: Optional[str]
     rx_daily_regimen: Optional[str]
     followup_doc: Optional[str]
+    vitals_notes: str
+    department: str
+    specialty: str
+    payment_context: str
+    appointment_context: str
+    doctor_confirmation_pending: str
 
 
 
@@ -298,6 +313,373 @@ async def list_sessions(
         )
         for s in sessions
     ]
+
+
+class ClarificationAnswerRequest(BaseModel):
+    answer: str
+
+
+class ClarificationApplyRequest(BaseModel):
+    answer: str
+    updates: Dict[str, Any]
+
+
+_ALLOWED_DIET_TYPES = {"PPD", "PAD", "KPD", "KAD", "VPD", "VAD"}
+
+
+def _build_clarifications(model_items: Any, raw_sections: Dict[str, Any], revision: int) -> List[Dict[str, Any]]:
+    """Merge Claude's structured questions with legacy free-text doubts."""
+    now = datetime.now(timezone.utc).isoformat()
+    items: List[Dict[str, Any]] = []
+    seen: set = set()
+
+    def add(section: str, field_path: Optional[str], question: str, **extra: Any) -> None:
+        key = (section, field_path, question.strip().lower())
+        if key in seen:
+            return
+        seen.add(key)
+        items.append({
+            "id": uuid.uuid4().hex[:12],
+            "section": section,
+            "field_path": field_path,
+            "question": question.strip(),
+            "spoken_phrase": extra.get("spoken_phrase"),
+            "options": extra.get("options") or [],
+            "status": "open",
+            "draft_revision": revision,
+            "created_at": now,
+        })
+
+    for entry in model_items if isinstance(model_items, list) else []:
+        add(entry["section"], entry.get("field_path"), entry["question"],
+            spoken_phrase=entry.get("spoken_phrase"), options=entry.get("options"))
+    for section, data in (raw_sections or {}).items():
+        notes = data.get("needs_doctor_confirmation") if isinstance(data, dict) else None
+        if isinstance(notes, list):
+            for note in notes:
+                if isinstance(note, str) and note.strip():
+                    add(section, None, note[:400])
+    return items[:60]
+
+
+def _clarification_scope(item: Dict[str, Any]) -> str:
+    return item.get("field_path") or item["section"]
+
+
+async def _load_draft_for_clarification(db: AsyncSession, session_id: str, *, lock: bool):
+    session = await _get_session(db, session_id)
+    if session.status in (SessionStatus.FINALIZING, SessionStatus.FINALIZED):
+        raise HTTPException(status_code=409, detail="Session is finalized")
+    query = select(CasesheetDraft).where(CasesheetDraft.session_id == session_id)
+    if lock:
+        query = query.with_for_update()
+    draft_row = (await db.execute(query)).scalar_one_or_none()
+    if not draft_row:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    return draft_row
+
+
+def _find_clarification(draft: Dict[str, Any], clarification_id: str) -> Dict[str, Any]:
+    for item in draft.get("_clarifications") or []:
+        if isinstance(item, dict) and item.get("id") == clarification_id:
+            return item
+    raise HTTPException(status_code=404, detail="Clarification not found")
+
+
+class SectionDictationRequest(BaseModel):
+    text: str
+
+
+class SectionDictationApply(BaseModel):
+    text: str
+    section_data: Dict[str, Any]
+    clarifications: List[Dict[str, Any]] = []
+
+
+async def _transcribe_short_upload(audio: UploadFile, limit_mb: int) -> Dict[str, Any]:
+    """Transcribe a brief spoken clip; nothing is applied by this."""
+    limit = limit_mb * 1024 * 1024
+    contents = await audio.read(limit + 1)
+    if not contents:
+        raise HTTPException(status_code=400, detail="Audio must not be empty")
+    if len(contents) > limit:
+        raise HTTPException(status_code=413, detail=f"Audio exceeds {limit_mb} MB")
+    try:
+        # Clips under ~3 MB skip the queue behind long consultation jobs.
+        text = await transcribe_audio(
+            contents, initial_prompt=WHISPER_AMBIENT_PROMPT, short=len(contents) < 3 * 1024 * 1024
+        )
+    except ValueError:
+        raise HTTPException(status_code=422, detail="No speech was detected. Please try again.")
+    result = correct_transcript(text) if settings.CASE_LEXICON_CORRECTION else None
+    return {
+        "text": result.text if result else text,
+        "raw_text": text,
+        "corrections": result.corrections if result else [],
+    }
+
+
+def _require_valid_section(section: str) -> None:
+    if section not in CONSULTATION_SECTIONS:
+        raise HTTPException(status_code=400, detail=f"Invalid section '{section}'")
+
+
+@router.post("/{session_id}/sections/{section}/transcribe")
+async def transcribe_section_dictation(
+    session_id: str,
+    section: str,
+    audio: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Speech to text for a per-section dictation (applies nothing)."""
+    _require_valid_section(section)
+    await _get_session(db, session_id)
+    return await _transcribe_short_upload(audio, 25)
+
+
+@router.post("/{session_id}/sections/{section}/map-preview")
+async def preview_section_dictation(
+    session_id: str,
+    section: str,
+    req: SectionDictationRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Map a dictation to ONE section with that section's own prompt, merged
+    into what is already there. Returns the result for confirmation."""
+    from app.casesheet.clinical_intelligence import merge_section_data
+
+    _require_valid_section(section)
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Dictation must not be empty")
+    if len(text) > 20_000:
+        raise HTTPException(status_code=413, detail="Dictation is too long")
+    if not settings.CASE_CLAUDE_ENABLED:
+        raise HTTPException(status_code=503, detail="Claude extraction is disabled")
+
+    draft_row = await _load_draft_for_clarification(db, session_id, lock=False)
+    draft = dict(draft_row.draft or {})
+    existing = draft.get(section)
+    try:
+        result = await claude_casesheet_service.extract_single_section(
+            section=section, dictation=text, existing_section=existing,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        logger.exception("Section dictation mapping failed: session=%s section=%s", session_id, section)
+        raise HTTPException(status_code=502, detail="Could not map the dictation. Please try again.")
+
+    added = _finalize_section_output(section, result["section_data"], text)
+    nothing_found = not _has_clinical_content(added)
+    if isinstance(existing, (dict, list)) and existing:
+        proposed = merge_section_data(existing, added) if isinstance(added, (dict, list)) else existing
+    else:
+        proposed = added
+    return {
+        "section": section,
+        "text": text,
+        "current": existing,
+        "added": added,
+        "proposed": proposed,
+        "clarifications": result["clarifications"],
+        "nothing_found": nothing_found,
+    }
+
+
+@router.post("/{session_id}/sections/{section}/apply-dictation")
+async def apply_section_dictation(
+    session_id: str,
+    section: str,
+    req: SectionDictationApply,
+    db: AsyncSession = Depends(get_db),
+):
+    """Save the confirmed merge, log the dictation, and queue any new questions."""
+    _require_valid_section(section)
+    draft_row = await _load_draft_for_clarification(db, session_id, lock=False)
+    draft = dict(draft_row.draft or {})
+    now = datetime.now(timezone.utc).isoformat()
+    log = list(draft.get("_dictation_log") or [])
+    log.append({"section": section, "text": req.text.strip()[:20_000], "at": now})
+    clarifications = list(draft.get("_clarifications") or []) + _build_clarifications(
+        [c for c in req.clarifications if isinstance(c, dict) and c.get("section") == section
+         and str(c.get("question") or "").strip()],
+        {}, _draft_revision(draft) + 1,
+    )
+    return await patch_draft(
+        session_id,
+        DraftPatchRequest(updates={
+            section: req.section_data,
+            "_dictation_log": log[-100:],
+            "_clarifications": clarifications[:100],
+        }),
+        db,
+    )
+
+
+@router.get("/schema")
+async def get_casesheet_schema():
+    """Section order and field-type descriptors so the app can render forms."""
+    from app.casesheet.clinical_intelligence import SECTION_SCHEMA
+
+    def normalize(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: normalize(v) for k, v in value.items()}
+        if isinstance(value, (set, frozenset)):
+            return sorted(normalize(v) for v in value)
+        if isinstance(value, (list, tuple)):
+            return [normalize(v) for v in value]
+        return value
+
+    return {
+        "sections": [
+            {
+                "key": section,
+                "label": section.replace("_", " ").title(),
+                "schema": normalize(SECTION_SCHEMA.get(section, {})),
+            }
+            for section in CONSULTATION_SECTIONS
+        ],
+        "diet_types": sorted(_ALLOWED_DIET_TYPES),
+    }
+
+
+@router.get("/{session_id}/clarifications")
+async def list_clarifications(session_id: str, db: AsyncSession = Depends(get_db)):
+    session = await _get_session(db, session_id)
+    draft = session.draft.draft if session.draft else {}
+    items = [i for i in (draft or {}).get("_clarifications") or [] if isinstance(i, dict)]
+    return {
+        "session_id": session_id,
+        "open": [i for i in items if i.get("status") == "open"],
+        "resolved": [i for i in items if i.get("status") != "open"],
+    }
+
+
+@router.post("/{session_id}/clarifications/transcribe-answer")
+async def transcribe_clarification_answer(
+    session_id: str,
+    audio: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Transcribe a short spoken answer; nothing is applied until confirmed."""
+    await _get_session(db, session_id)
+    return await _transcribe_short_upload(audio, 10)
+
+
+@router.post("/{session_id}/clarifications/{clarification_id}/preview")
+async def preview_clarification(
+    session_id: str,
+    clarification_id: str,
+    req: ClarificationAnswerRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Ask Claude what the answer changes, restricted to this question's field."""
+    draft_row = await _load_draft_for_clarification(db, session_id, lock=False)
+    draft = dict(draft_row.draft or {})
+    item = _find_clarification(draft, clarification_id)
+    if item.get("status") != "open":
+        raise HTTPException(status_code=409, detail="Clarification is already closed")
+    answer = req.answer.strip()
+    if not answer:
+        raise HTTPException(status_code=400, detail="Answer must not be empty")
+    if len(answer) > 2000:
+        raise HTTPException(status_code=413, detail="Answer is too long")
+
+    scope = _clarification_scope(item)
+    transcript_res = await db.execute(
+        select(CasesheetTranscriptRevision)
+        .where(CasesheetTranscriptRevision.session_id == session_id)
+        .order_by(desc(CasesheetTranscriptRevision.revision))
+        .limit(1)
+    )
+    latest = transcript_res.scalar_one_or_none()
+    transcript = latest.edited_transcript if latest else (
+        (draft.get("_raw_transcripts") or {}).get("consultation", "")
+    )
+    try:
+        resolution = await claude_casesheet_service.resolve_clarification(
+            question=item["question"],
+            spoken_phrase=item.get("spoken_phrase"),
+            scope=scope,
+            section_json=draft.get(item["section"]),
+            transcript=transcript,
+            answer=answer,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        logger.exception("Clarification preview failed: session=%s", session_id)
+        raise HTTPException(status_code=502, detail="Could not interpret the answer. Please try again.")
+
+    current_values = {
+        path: _draft_value_at_path(draft, path)[1] for path in resolution["updates"]
+    }
+    return {
+        "clarification_id": clarification_id,
+        "proposed_updates": resolution["updates"],
+        "current_values": current_values,
+        "summary": resolution["summary"],
+        "needs_more_info": resolution["needs_more_info"],
+    }
+
+
+@router.post("/{session_id}/clarifications/{clarification_id}/apply")
+async def apply_clarification(
+    session_id: str,
+    clarification_id: str,
+    req: ClarificationApplyRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Apply the confirmed update(s) and close the question, atomically."""
+    draft_row = await _load_draft_for_clarification(db, session_id, lock=False)
+    draft = dict(draft_row.draft or {})
+    item = _find_clarification(draft, clarification_id)
+    if item.get("status") != "open":
+        raise HTTPException(status_code=409, detail="Clarification is already closed")
+    if not req.updates:
+        raise HTTPException(status_code=400, detail="No updates supplied")
+    scope = _clarification_scope(item)
+    for path, value in req.updates.items():
+        if path != scope and not path.startswith(scope + "."):
+            raise HTTPException(status_code=400, detail=f"Update '{path}' is outside this question's scope")
+        if path.endswith(".diet_type") and value is not None and value not in _ALLOWED_DIET_TYPES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"diet_type must be one of {sorted(_ALLOWED_DIET_TYPES)}",
+            )
+    now = datetime.now(timezone.utc).isoformat()
+    updated_items = [
+        {**i, "status": "resolved", "answer": req.answer.strip()[:2000], "resolved_at": now}
+        if isinstance(i, dict) and i.get("id") == clarification_id else i
+        for i in draft.get("_clarifications") or []
+    ]
+    return await patch_draft(
+        session_id,
+        DraftPatchRequest(updates={**req.updates, "_clarifications": updated_items}),
+        db,
+    )
+
+
+@router.post("/{session_id}/clarifications/{clarification_id}/dismiss")
+async def dismiss_clarification(
+    session_id: str,
+    clarification_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Doctor accepts the case sheet as is; the question is closed."""
+    draft_row = await _load_draft_for_clarification(db, session_id, lock=True)
+    draft = dict(draft_row.draft or {})
+    _find_clarification(draft, clarification_id)
+    now = datetime.now(timezone.utc).isoformat()
+    draft["_clarifications"] = [
+        {**i, "status": "dismissed", "resolved_at": now}
+        if isinstance(i, dict) and i.get("id") == clarification_id else i
+        for i in draft.get("_clarifications") or []
+    ]
+    draft_row.draft = draft
+    await db.commit()
+    return {"status": "dismissed", "clarification_id": clarification_id}
 
 
 @router.get("/practitioners")
@@ -361,6 +743,9 @@ async def list_pending_sessions(
         .where(or_(
             CasesheetSession.status == SessionStatus.ACTIVE,
             CasesheetSession.status == SessionStatus.PAUSED,
+            CasesheetSession.status == SessionStatus.PROCESSING,
+            CasesheetSession.status == SessionStatus.TRANSCRIPT_REVIEW,
+            CasesheetSession.status == SessionStatus.SECTION_REVIEW,
             CasesheetSession.status == SessionStatus.FAILED,
         ))
         .order_by(desc(CasesheetSession.updated_at))
@@ -372,6 +757,14 @@ async def list_pending_sessions(
     total_sections = len(VALID_SECTIONS)
     items: List[PendingSessionItem] = []
     for s in sessions:
+        progress = (
+            s.processing_progress
+            if isinstance(s.processing_progress, dict)
+            else {}
+        )
+        workflow = progress.get("workflow")
+        if workflow is None and any(key.startswith("batch_") for key in progress):
+            workflow = "batch"
         draft_data = {}
         if s.draft:
             draft_data = s.draft.draft or {}
@@ -397,6 +790,8 @@ async def list_pending_sessions(
             patient_name=s.patient_name,
             doctor_id=s.doctor_id,
             status=s.status,
+            workflow=workflow,
+            processing_stage=progress.get("stage"),
             last_error=s.last_error,
             completed_sections_count=filled,
             total_sections=total_sections,
@@ -523,20 +918,12 @@ async def process_full_consultation_audio(
     )
 
 
-@router.post("/{session_id}/consultation-audio", status_code=202)
-async def upload_consultation_audio(
-    session_id: str,
-    background_tasks: BackgroundTasks,
-    audio_segments: List[UploadFile] = File(...),
-    segment_metadata: str = Form("[]"),
-    language: Optional[str] = Form(None),
-    db: AsyncSession = Depends(get_db),
-):
+def _parse_segment_metadata(audio_segments: List[UploadFile], segment_metadata: str) -> List[dict]:
+    """Validate and clean the per-segment metadata sent with consultation audio."""
     if not audio_segments:
         raise HTTPException(status_code=400, detail="At least one audio segment is required")
     if len(audio_segments) > 100:
         raise HTTPException(status_code=400, detail="A consultation may contain at most 100 audio segments")
-
     try:
         if len(segment_metadata) > 16_384:
             raise HTTPException(status_code=413, detail="segment_metadata is too large")
@@ -550,16 +937,52 @@ async def upload_consultation_audio(
         )
     if metadata and any(not isinstance(item, dict) for item in metadata):
         raise HTTPException(status_code=400, detail="Each segment metadata item must be an object")
-    metadata = [
-        {
+
+    def _clean(item: dict) -> dict:
+        cleaned = {
             key: value
             for key, value in item.items()
             if key in {"duration_ms", "started_at_ms", "ended_at_ms"}
             and isinstance(value, (int, float))
             and 0 <= value <= 24 * 60 * 60 * 1000
         }
-        for item in (metadata or [{} for _ in audio_segments])
-    ]
+        # Optional doctor-tapped section marker (a soft hint for mapping).
+        if item.get("section") in CONSULTATION_SECTIONS:
+            cleaned["section"] = item["section"]
+        return cleaned
+
+    return [_clean(item) for item in (metadata or [{} for _ in audio_segments])]
+
+
+async def _read_segment_bytes(audio_segments: List[UploadFile]) -> tuple[List[bytes], int]:
+    """Read uploads with a hard total-size cap."""
+    max_bytes = max(1, settings.CASE_AUDIO_MAX_MB) * 1024 * 1024
+    audio_parts: List[bytes] = []
+    total_bytes = 0
+    for upload in audio_segments:
+        contents = await upload.read(max_bytes - total_bytes + 1)
+        total_bytes += len(contents)
+        if total_bytes > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Consultation audio exceeds the {settings.CASE_AUDIO_MAX_MB} MB limit",
+            )
+        if not contents:
+            raise HTTPException(status_code=400, detail="Audio segments must not be empty")
+        audio_parts.append(contents)
+    return audio_parts, total_bytes
+
+
+@router.post("/{session_id}/consultation-audio", status_code=202)
+async def upload_consultation_audio(
+    session_id: str,
+    background_tasks: BackgroundTasks,
+    audio_segments: List[UploadFile] = File(...),
+    segment_metadata: str = Form("[]"),
+    language: Optional[str] = Form(None),
+    db: AsyncSession = Depends(get_db),
+):
+    metadata = _parse_segment_metadata(audio_segments, segment_metadata)
 
     session_res = await db.execute(
         select(CasesheetSession)
@@ -583,20 +1006,7 @@ async def upload_consultation_audio(
             detail="Consultation audio has already been accepted for this session",
         )
 
-    max_bytes = max(1, settings.CASE_AUDIO_MAX_MB) * 1024 * 1024
-    audio_parts: list[bytes] = []
-    total_bytes = 0
-    for upload in audio_segments:
-        contents = await upload.read(max_bytes - total_bytes + 1)
-        total_bytes += len(contents)
-        if total_bytes > max_bytes:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Consultation audio exceeds the {settings.CASE_AUDIO_MAX_MB} MB limit",
-            )
-        if not contents:
-            raise HTTPException(status_code=400, detail="Audio segments must not be empty")
-        audio_parts.append(contents)
+    audio_parts, total_bytes = await _read_segment_bytes(audio_segments)
 
     job_id = str(uuid.uuid4())
     session.status = SessionStatus.PROCESSING
@@ -627,12 +1037,76 @@ async def upload_consultation_audio(
     }
 
 
+@router.post("/{session_id}/consultation-audio/append", status_code=202)
+async def append_consultation_audio(
+    session_id: str,
+    background_tasks: BackgroundTasks,
+    audio_segments: List[UploadFile] = File(...),
+    segment_metadata: str = Form("[]"),
+    language: Optional[str] = Form(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Add more dictation to a transcript that is still in review.
+
+    The new audio is transcribed and appended to the latest (doctor-edited)
+    transcript as a new revision; nothing already in the transcript is lost.
+    """
+    metadata = _parse_segment_metadata(audio_segments, segment_metadata)
+    session_res = await db.execute(
+        select(CasesheetSession)
+        .where(CasesheetSession.id == session_id)
+        .with_for_update()
+    )
+    session = session_res.scalar_one_or_none()
+    if not session:
+        raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
+    if session.status != SessionStatus.TRANSCRIPT_REVIEW:
+        raise HTTPException(
+            status_code=409,
+            detail="More audio can only be added while the transcript is in review",
+        )
+    audio_parts, total_bytes = await _read_segment_bytes(audio_segments)
+
+    progress = dict(session.processing_progress or {})
+    job_id = str(uuid.uuid4())
+    session.status = SessionStatus.PROCESSING
+    session.last_error = None
+    session.processing_progress = {
+        "workflow": "consultation_v1",
+        "stage": "transcribing",
+        "job_id": job_id,
+        "append": True,
+        "segment_count": len(audio_parts),
+        "total_bytes": total_bytes,
+        "auto_corrections": progress.get("auto_corrections", []),
+        "error": None,
+    }
+    await db.commit()
+
+    background_tasks.add_task(
+        _transcribe_consultation_background,
+        session_id=session_id,
+        job_id=job_id,
+        audio_parts=audio_parts,
+        segment_metadata=metadata,
+        language=language,
+        append=True,
+    )
+    return {
+        "status": "transcribing",
+        "session_id": session_id,
+        "job_id": job_id,
+        "segment_count": len(audio_parts),
+    }
+
+
 @router.get("/{session_id}/transcript")
 async def get_consultation_transcript(
     session_id: str,
     db: AsyncSession = Depends(get_db),
 ):
-    await _get_session(db, session_id)
+    session = await _get_session(db, session_id)
+    progress = session.processing_progress if isinstance(session.processing_progress, dict) else {}
     result = await db.execute(
         select(CasesheetTranscriptRevision)
         .where(CasesheetTranscriptRevision.session_id == session_id)
@@ -643,6 +1117,8 @@ async def get_consultation_transcript(
     if not transcript:
         raise HTTPException(status_code=404, detail="Consultation transcript is not ready")
     return {
+        "auto_corrections": progress.get("auto_corrections", []),
+        "correction_suggestions": progress.get("correction_suggestions", []),
         "session_id": session_id,
         "revision": transcript.revision,
         "original_transcript": transcript.original_transcript,
@@ -1389,7 +1865,10 @@ async def finalize_session(session_id: str, db: AsyncSession = Depends(get_db)):
             lead_id=session.lead_id,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=422,
+            detail=_finalize_error_detail(str(exc), draft_data),
+        ) from exc
     finalization_attempt_id = str(uuid.uuid4())
     reviewed_revision = _draft_revision(reviewed_draft_snapshot)
 
@@ -1796,35 +2275,101 @@ def _batch_finalize_blockers(progress: Any, draft: Dict[str, Any]) -> List[str]:
     return blockers
 
 
+async def _touch_transcription_progress(
+    session_id: str, job_id: str, done: int, total: int
+) -> None:
+    """Record per-part progress; also keeps the stale-job sweep from
+    abandoning a long multi-part transcription that is still advancing."""
+    from app.config.database import AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as db:
+            res = await db.execute(
+                select(CasesheetSession).where(CasesheetSession.id == session_id)
+            )
+            session = res.scalar_one_or_none()
+            if not session:
+                return
+            progress = dict(session.processing_progress or {})
+            if progress.get("job_id") != job_id:
+                return
+            progress["segments_done"] = done
+            progress["segment_count"] = total
+            session.processing_progress = progress
+            await db.commit()
+    except Exception:
+        logger.warning("Could not record transcription progress", exc_info=True)
+
+
 async def _transcribe_consultation_background(
     session_id: str,
     job_id: str,
     audio_parts: List[bytes],
     segment_metadata: List[dict],
     language: Optional[str],
+    append: bool = False,
 ) -> None:
     from app.config.database import AsyncSessionLocal
 
     try:
         transcribed_segments = []
+        total_parts = len(audio_parts)
         for index, audio_bytes in enumerate(audio_parts):
-            text = await transcribe_audio(
-                audio_bytes,
-                language=language,
-                initial_prompt=WHISPER_AMBIENT_PROMPT,
-            )
+            # A pause or section switch can leave a segment with only silence;
+            # that must not fail the whole consultation.  A real decoding
+            # error still does, and names the segment.
+            try:
+                text, low_confidence = await transcribe_audio_detailed(
+                    audio_bytes,
+                    language=language,
+                    initial_prompt=WHISPER_AMBIENT_PROMPT,
+                    allow_empty=True,
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Recording part {index + 1} of {total_parts} could not be "
+                    f"transcribed: {exc}"
+                ) from exc
             transcribed_segments.append({
                 "segment_index": index,
                 "text": text,
                 "pause_before": index > 0,
+                "low_confidence": low_confidence,
                 **segment_metadata[index],
             })
+            await _touch_transcription_progress(
+                session_id, job_id, done=index + 1, total=total_parts
+            )
+
+        def _segment_block(segment: dict) -> str:
+            marker = segment.get("section")
+            if marker:
+                label = str(marker).replace("_", " ").title()
+                return f"[Section: {label}]\n{segment['text']}"
+            return segment["text"]
 
         transcript_text = "\n\n[Pause]\n\n".join(
-            segment["text"] for segment in transcribed_segments if segment["text"]
+            _segment_block(segment) for segment in transcribed_segments if segment["text"]
         ).strip()
         if not transcript_text:
-            raise RuntimeError("Transcription returned an empty consultation transcript")
+            raise RuntimeError(
+                "No speech was detected in the recording. Check the microphone "
+                "and record again."
+            )
+
+        # Keep the raw ASR text as `original_transcript`; the lexicon-corrected
+        # text becomes the editable transcript, with every change audited.
+        corrected_text = transcript_text
+        lexicon_corrections: list = []
+        lexicon_suggestions: list = []
+        if settings.CASE_LEXICON_CORRECTION:
+            try:
+                lexicon_result = correct_transcript(transcript_text)
+                corrected_text = lexicon_result.text
+                lexicon_corrections = lexicon_result.corrections[:200]
+                lexicon_suggestions = lexicon_result.suggestions[:100]
+            except Exception:
+                logger.exception("Lexicon correction failed; using raw transcript")
 
         async with AsyncSessionLocal() as db:
             session_res = await db.execute(
@@ -1847,20 +2392,50 @@ async def _transcribe_consultation_background(
             )
             latest = latest_res.scalar_one_or_none()
             revision_number = latest.revision + 1 if latest else 1
+            stored_segments = transcribed_segments
+            stored_original = transcript_text
+            stored_edited = corrected_text
+            auto_corrections = lexicon_corrections
+            suggestions = lexicon_suggestions
+            if append:
+                if latest is None:
+                    raise RuntimeError("There is no transcript to add this audio to")
+                # New audio goes after everything already in the transcript,
+                # including the doctor's own edits.
+                join = "\n\n[Pause]\n\n"
+                offset = len(latest.segments or [])
+                stored_segments = list(latest.segments or []) + [
+                    {**seg, "segment_index": seg["segment_index"] + offset, "pause_before": True}
+                    for seg in transcribed_segments
+                ]
+                stored_original = latest.original_transcript.rstrip() + join + transcript_text
+                stored_edited = latest.edited_transcript.rstrip() + join + corrected_text
+                auto_corrections = (list(progress.get("auto_corrections") or []) + lexicon_corrections)[:200]
+                # Suggestions are derived from the text, so recompute them on
+                # the full transcript (already-accepted ones disappear).
+                suggestions = lexicon_suggestions
+                if settings.CASE_LEXICON_CORRECTION:
+                    try:
+                        suggestions = correct_transcript(stored_edited).suggestions[:100]
+                    except Exception:
+                        logger.exception("Suggestion refresh failed")
             db.add(CasesheetTranscriptRevision(
                 session_id=session_id,
                 revision=revision_number,
-                original_transcript=transcript_text,
-                edited_transcript=transcript_text,
-                segments=transcribed_segments,
+                original_transcript=stored_original,
+                edited_transcript=stored_edited,
+                segments=stored_segments,
             ))
             session.status = SessionStatus.TRANSCRIPT_REVIEW
             session.last_error = None
             session.processing_progress = {
                 **progress,
                 "stage": "transcript_review",
+                "append": False,
                 "transcript_revision": revision_number,
-                "transcript_length": len(transcript_text),
+                "transcript_length": len(stored_edited),
+                "auto_corrections": auto_corrections,
+                "correction_suggestions": suggestions,
                 "error": None,
             }
             await db.commit()
@@ -1878,14 +2453,53 @@ async def _transcribe_consultation_background(
             if session:
                 progress = dict(session.processing_progress or {})
                 if progress.get("job_id") == job_id:
-                    session.status = SessionStatus.FAILED
+                    if append:
+                        # The existing transcript is intact: stay in review so
+                        # nothing the doctor already has is lost.
+                        session.status = SessionStatus.TRANSCRIPT_REVIEW
+                        stage = "append_failed"
+                    else:
+                        session.status = SessionStatus.FAILED
+                        stage = "transcription_failed"
                     session.last_error = str(exc)[:2000]
                     session.processing_progress = {
                         **progress,
-                        "stage": "transcription_failed",
+                        "stage": stage,
+                        "append": False,
                         "error": str(exc)[:2000],
                     }
                     await db.commit()
+
+
+def _finalize_section_output(section: str, section_data: Any, transcript: str) -> Any:
+    """Post-process one Claude-extracted section exactly as the full extraction does.
+
+    Shared by the full-consultation mapping and per-section voice dictation so
+    both produce identically cleaned data.
+    """
+    from app.casesheet.clinical_intelligence import (
+        normalize_pulse_diagnosis,
+        postprocess_section,
+    )
+    from app.casesheet.protocols import continue_last_week_dose, enrich_section_data
+
+    if settings.CASE_SANITIZE:
+        section_data = postprocess_section(section, section_data)
+    if section == "ayurvedic_supplements" and isinstance(section_data, dict):
+        section_data = section_data.get("ayurvedic_supplements", section_data)
+        if not isinstance(section_data, dict):
+            section_data = {"list": section_data}
+    if section == "ayurvedic_supplements" and isinstance(section_data, dict):
+        for list_key in ("list", "supplements", "medicines", "ayurvedic_supplements"):
+            if isinstance(section_data.get(list_key), list):
+                continue_last_week_dose(section_data[list_key])
+    if isinstance(section_data, dict):
+        section_data = enrich_section_data(section, section_data)
+        if section == "pulse_diagnosis":
+            section_data = normalize_pulse_diagnosis(section_data, transcript)
+        if settings.CASE_APPLY_NOMENCLATURE:
+            section_data = apply_nomenclature_to_section(section_data)
+    return section_data
 
 
 async def _extract_consultation_background(
@@ -1901,7 +2515,7 @@ async def _extract_consultation_background(
         postprocess_section,
         salvage_cross_section_fields,
     )
-    from app.casesheet.protocols import enrich_section_data
+    from app.casesheet.protocols import continue_last_week_dose, enrich_section_data
 
     try:
         result = await claude_casesheet_service.extract_sections(transcript)
@@ -1945,19 +2559,7 @@ async def _extract_consultation_background(
             section_meta = dict(current.get("_section_meta") or {})
             populated_sections = set()
             for section in CONSULTATION_SECTIONS:
-                section_data = sections[section]
-                if settings.CASE_SANITIZE:
-                    section_data = postprocess_section(section, section_data)
-                if section == "ayurvedic_supplements" and isinstance(section_data, dict):
-                    section_data = section_data.get("ayurvedic_supplements", section_data)
-                    if not isinstance(section_data, dict):
-                        section_data = {"list": section_data}
-                if isinstance(section_data, dict):
-                    section_data = enrich_section_data(section, section_data)
-                    if section == "pulse_diagnosis":
-                        section_data = normalize_pulse_diagnosis(section_data, transcript)
-                    if settings.CASE_APPLY_NOMENCLATURE:
-                        section_data = apply_nomenclature_to_section(section_data)
+                section_data = _finalize_section_output(section, sections[section], transcript)
                 current[section] = section_data
                 if _has_clinical_content(section_data):
                     populated_sections.add(section)
@@ -1977,6 +2579,9 @@ async def _extract_consultation_background(
             current["_raw_transcripts"] = raw_transcripts
             current["_section_meta"] = section_meta
             current["_draft_revision"] = next_revision
+            current["_clarifications"] = _build_clarifications(
+                result.get("clarifications"), sections, next_revision
+            )
             current["_workflow"] = {
                 "type": "consultation_v1",
                 "provider": "claude",
@@ -2931,6 +3536,98 @@ def _format_sgp_rx(items: Any) -> str:
     return "\n".join(lines)
 
 
+def _norm_key(text: Any) -> str:
+    """Spelling-tolerant key (Vasti/Vasthi, Virechana/Virechanam) for dedupe."""
+    return re.sub(r"[^a-z]", "", _clean(text).casefold().replace("th", "t").replace("h", ""))
+
+
+_PROTOCOL_NAME_KEYS = ("item_name", "name", "procedure", "item", "medicine")
+_PROTOCOL_DETAIL_KEYS = (
+    "category_label", "details", "volume_or_quantity", "quantity",
+    "frequency_and_schedule", "frequency", "duration", "timing",
+    "preparation_instructions", "instructions", "remarks",
+)
+
+
+def _format_protocol_items(items: Any, summary: Any = None) -> str:
+    """One line per dictated item: name — quantity — schedule — instructions.
+
+    Reads both the current detox schema (`item_name`, `volume_or_quantity`,
+    `frequency_and_schedule`, `preparation_instructions`) and the older keys,
+    keeps items that carry only a name, and never repeats a value.
+    """
+    lines: List[str] = []
+    names: List[str] = []
+    for item in _as_list(items):
+        if isinstance(item, dict):
+            name = next((_clean(item.get(k)) for k in _PROTOCOL_NAME_KEYS if _clean(item.get(k))), "")
+            parts: List[str] = [name] if name else []
+            seen = {_norm_key(name)} if name else set()
+            for key in _PROTOCOL_DETAIL_KEYS:
+                value = _clean(item.get(key))
+                if value and _norm_key(value) not in seen:
+                    seen.add(_norm_key(value))
+                    parts.append(value)
+            if parts:
+                lines.append(" — ".join(parts))
+                if name:
+                    names.append(name)
+        elif item:
+            text = _clean(item)
+            lines.append(text)
+            names.append(text)
+    summary_text = _clean(summary)
+    if summary_text:
+        if _norm_key(summary_text) not in _norm_key("\n".join(lines)):
+            lines.append(summary_text)
+    return "\n".join(lines)
+
+
+def _protocol_canon(text: Any) -> str:
+    from app.casesheet.clinical_intelligence import classify_protocol_item
+
+    raw = _clean(text)
+    if not raw:
+        return ""
+    _cat, canon = classify_protocol_item(raw)
+    return _norm_key(canon) if canon else ""
+
+
+def _without_listed_protocols(items: Any, *sections: Any) -> List[Any]:
+    """Drop home-remedy entries that are already listed as a detox or
+    panchakarma item, so one dictated therapy is not printed twice."""
+    listed = set()
+    listed_names = set()
+    for sec in sections:
+        if not isinstance(sec, dict):
+            continue
+        for key in ("detox_items", "procedures", "sessions", "exercises"):
+            for it in _as_list(sec.get(key)):
+                names = (
+                    [_clean(it.get(nk)) for nk in _PROTOCOL_NAME_KEYS]
+                    if isinstance(it, dict)
+                    else [_clean(it)]
+                )
+                for nm in names:
+                    if nm:
+                        c = _protocol_canon(nm)
+                        if c:
+                            listed.add(c)
+                        if len(_norm_key(nm)) >= 5:
+                            listed_names.add(_norm_key(nm))
+    kept = []
+    for it in _as_list(items):
+        text = it if isinstance(it, str) else " ".join(_clean(v) for v in it.values()) if isinstance(it, dict) else _clean(it)
+        c = _protocol_canon(text)
+        if c and c in listed:
+            continue
+        nk = _norm_key(text)
+        if nk and any(n in nk for n in listed_names):
+            continue
+        kept.append(it)
+    return kept
+
+
 def _format_panchakarma(panca: Any) -> str:
     if not isinstance(panca, dict):
         return _clean(panca)
@@ -2941,13 +3638,16 @@ def _format_panchakarma(panca: Any) -> str:
                 lines.append(_clean(s))
             continue
         parts = []
+        seen_keys: set = set()
         for key in [
             "procedure", "name", "details", "companion_procedure",
             "body_site", "laterality",
         ]:
             if s.get(key):
                 value = _clean(s.get(key))
-                if value not in parts:
+                nk = _norm_key(value)
+                if nk and nk not in seen_keys:
+                    seen_keys.add(nk)
                     parts.append(value)
         if s.get("session_count"):
             parts.append(f"x{s.get('session_count')}")
@@ -2970,7 +3670,8 @@ def _format_panchakarma(panca: Any) -> str:
         if parts:
             lines.append(" ".join(parts))
     summary = _clean(panca.get("summary") or panca.get("overall_remarks"))
-    if summary:
+    if summary and _norm_key(summary) not in _norm_key("\n".join(lines)):
+        # A summary already contained in the listed sessions is dropped.
         lines.append(summary)
     return "\n".join(lines)
 
@@ -3243,7 +3944,12 @@ def _synthesize_prescription_sheet(draft: Dict[str, Any]) -> Dict[str, Any]:
         if not review_after and isinstance(plan_fup, dict):
             review_after = _clean(plan_fup.get("next_visit"))
         if not review_after and isinstance(ap, dict):
-            review_after = _clean(ap.get("follow_up"))
+            # `review_after` is a short ERPNext Data field (140 chars max).
+            # Only a short dictated phrase ("after 2 months") belongs there; a
+            # full follow-up paragraph stays in the `follow_up` text field.
+            candidate = _clean(ap.get("follow_up"))
+            if candidate and len(candidate) <= 60 and "\n" not in candidate:
+                review_after = candidate
 
     return {
         "quick_summary": {
@@ -3293,6 +3999,73 @@ def _normalize_supplements_weeks(supplements: Any) -> list:
         new_item["weeks"] = provided_weeks[:8] + [""] * max(0, 8 - len(provided_weeks))
         norm.append(new_item)
     return norm
+
+
+def _finalize_error_detail(message: str, draft: Dict[str, Any]) -> str:
+    """Make a mapping failure actionable for the doctor.
+
+    A diet week without a full diet name cannot be saved to ERPNext (its
+    diet type is a required Select).  Point the doctor at the open question
+    instead of showing only the technical validation text.
+    """
+    if "diet week" not in message.lower():
+        return message
+    open_diet = [
+        _clean(i.get("question"))
+        for i in draft.get("_clarifications") or []
+        if isinstance(i, dict)
+        and i.get("status") == "open"
+        and "diet" in (_clean(i.get("field_path")) + " " + _clean(i.get("section"))).lower()
+        and _clean(i.get("question"))
+    ]
+    hint = (
+        "Say or type the full diet name (for example 'Pitta Pacifying Diet') for each "
+        "diet week in the Diet Plan section, then finalize again."
+    )
+    if open_diet:
+        hint += " Open question(s): " + " | ".join(open_diet)
+    return f"{message} {hint}"
+
+
+_NOTES_EXCLUDED_KEYS = frozenset({
+    "_raw_transcripts",
+    "_dictation_log",
+    "_clarifications",
+    "_workflow",
+    "_section_meta",
+})
+
+
+def _pending_confirmation_text(draft: Dict[str, Any]) -> str:
+    """Unresolved doctor questions, so ERPNext users can see what was unclear."""
+    lines = []
+    for item in draft.get("_clarifications") or []:
+        if not isinstance(item, dict) or item.get("status") not in (None, "open", "pending"):
+            continue
+        question = _clean(item.get("question"))
+        if not question:
+            continue
+        phrase = _clean(item.get("spoken_phrase"))
+        section = _clean(item.get("section")).replace("_", " ")
+        lines.append(f"[{section}] {question}" + (f' (heard: "{phrase}")' if phrase else ""))
+    return "\n".join(lines)
+
+
+def _supplement_dose_text(item: Dict[str, Any]) -> str:
+    """Dose exactly as dictated (e.g. "1 morning, 1/2 night"); never invented."""
+    parts = []
+    for key, label in (
+        ("dose_morning", "morning"),
+        ("dose_afternoon", "afternoon"),
+        ("dose_evening", "evening"),
+        ("dose_night", "night"),
+    ):
+        val = _clean(item.get(key))
+        if val and val != "--":
+            parts.append(f"{val} {label}")
+    if parts:
+        return ", ".join(parts)
+    return _clean(item.get("dose") or item.get("dosage"))
 
 
 def _map_draft_to_encounter(
@@ -3587,30 +4360,10 @@ def _map_draft_to_encounter(
 
     detox_text = _clean(erp.get("detox_procedures"))
     if not detox_text and isinstance(detox, dict):
-        d_items = []
-        for d in _as_list(detox.get("detox_items") or detox.get("procedures") or []):
-            if isinstance(d, dict):
-                name = _clean(d.get("name")) or ""
-                parts = [
-                    p for p in [
-                        name,
-                        _clean(d.get("details")),
-                        _clean(d.get("quantity")),
-                        _clean(d.get("frequency")),
-                        _clean(d.get("duration")),
-                        _clean(d.get("timing")),
-                        _clean(d.get("instructions")),
-                        _clean(d.get("remarks")),
-                    ] if p
-                ]
-                if parts:
-                    d_items.append(" — ".join(parts))
-            elif d:
-                d_items.append(_clean(d))
-        detox_summary = _clean(detox.get("summary"))
-        if detox_summary:
-            d_items.append(detox_summary)
-        detox_text = "\n".join(d_items)
+        detox_text = _format_protocol_items(
+            detox.get("detox_items") or detox.get("procedures") or [],
+            summary=detox.get("summary"),
+        )
 
     exercises_text = _clean(erp.get("exercises_yoga"))
     if not exercises_text and isinstance(ex_yoga, dict):
@@ -3693,12 +4446,14 @@ def _map_draft_to_encounter(
     daily_regimen = daily_regimen or {}
     panchakarma_text = _format_panchakarma(panca)
     panchakarma_summary = _join(plan.get("panchakarma_summary"), sep="\n") if isinstance(plan, dict) else ""
-    if panchakarma_summary and panchakarma_summary.casefold() not in panchakarma_text.casefold():
+    if panchakarma_summary and _norm_key(panchakarma_summary) not in _norm_key(panchakarma_text):
         panchakarma_text = "\n".join(part for part in (panchakarma_text, panchakarma_summary) if part)
     home_remedies_text = _clean(erp.get("home_remedies"))
     if not home_remedies_text:
         home_remedies_text = (
-            _format_text_items(plan.get("home_remedies"))
+            _format_text_items(
+                _without_listed_protocols(plan.get("home_remedies"), detox, panca)
+            )
             if isinstance(plan, dict)
             else ""
         )
@@ -3778,15 +4533,19 @@ def _map_draft_to_encounter(
         if part
     )
 
+    # `notes` is the audit/fallback copy read by the print format.  Internal
+    # workflow keys and the raw dictation transcripts stay in the casesheet
+    # database; they are not patient-record content and must not be duplicated
+    # into ERPNext (the draft was previously embedded twice).
+    notes_draft = {k: v for k, v in draft.items() if k not in _NOTES_EXCLUDED_KEYS}
     full_notes_payload = {
-        **draft,
+        **notes_draft,
         "ayurvedic_supplements": norm_supp,
         "prescription_sheet": synth_rx,
         "case_sheet_markdown": final.get("case_sheet_markdown") if isinstance(final, dict) else None,
         "case_sheet_summary": final.get("case_sheet_summary") if isinstance(final, dict) else None,
         "doctor_review_summary": draft.get("_doctor_review_summary"),
         "quality": draft.get("_quality"),
-        "raw_draft": draft,
     }
 
     return {
@@ -3865,25 +4624,13 @@ def _map_draft_to_encounter(
                 "w7": str((_as_list(s.get("weeks")) + [""] * 8)[6] or ""),
                 "w8": str((_as_list(s.get("weeks")) + [""] * 8)[7] or ""),
                 "frequency": _clean(s.get("frequency")),
-                "remarks_instructions": _format_structured_text(
-                    {
-                        key: s.get(key)
-                        for key in (
-                            "dose",
-                            "dosage",
-                            "dose_morning",
-                            "dose_afternoon",
-                            "dose_evening",
-                            "dose_night",
-                            "timing",
-                            "duration",
-                            "department",
-                            "instructions",
-                            "indication",
-                            "remarks",
-                        )
-                    }
-                )
+                "dose": _supplement_dose_text(s),
+                "timing": _clean(s.get("timing")),
+                "duration": _clean(s.get("duration")),
+                "department": _clean(s.get("department")),
+                "indication": _clean(s.get("indication")),
+                "instructions": _clean(s.get("instructions")),
+                "remarks_instructions": _clean(s.get("remarks")),
             }
             for s in (norm_supp if isinstance(norm_supp, list) else [])
             if isinstance(s, dict) and s.get("name")
@@ -3892,11 +4639,21 @@ def _map_draft_to_encounter(
         "allopathic_medicines": _clean(erp.get("allopathic_medicines")) or allopathic_medicines,
         "home_remedies": home_remedies_text or None,
 
-        "diet_include": _clean(erp.get("diet_include")) or _join([x for x in _as_list(diet.get("include") if isinstance(diet, dict) else []) if _clean(x) and not any(kw in _clean(x).lower() for kw in ["soup", "tea", "java", "fennel", "ragi", "tapioca", "jowar", "rice", "barley", "oil", "thailam"])]),
+        "diet_include": _clean(erp.get("diet_include")) or _join(
+            _without_listed_protocols(diet.get("include") if isinstance(diet, dict) else [], detox, panca)
+        ),
         "diet_exclude": _clean(erp.get("diet_exclude")) or _join(diet.get("exclude") if isinstance(diet, dict) else []),
-        "lifestyle_advice": _clean(erp.get("lifestyle_advice")) or _join([x for x in _as_list(plan.get("lifestyle_advice") if isinstance(plan, dict) else []) if _clean(x) and not any(kw in _clean(x).lower() for kw in ["naukasa", "suryanamas", "dnb", "breathing", "nutex", "chandanadi", "anutail", "oil", "thailam"])]),
+        "lifestyle_advice": _clean(erp.get("lifestyle_advice")) or _join(
+            _without_listed_protocols(plan.get("lifestyle_advice") if isinstance(plan, dict) else [], detox, panca, ex_yoga)
+        ),
         "investigations_advised": _clean(erp.get("investigations_advised")) or investigations_text,
 
+        "vitals_notes": _clean(erp.get("vitals_notes")) or _clean(vitals.get("notes") if isinstance(vitals, dict) else ""),
+        "department": _clean(erp.get("department")) or _clean(encounter_ctx.get("department") if isinstance(encounter_ctx, dict) else ""),
+        "specialty": _clean(erp.get("specialty")) or _clean(encounter_ctx.get("specialty") if isinstance(encounter_ctx, dict) else ""),
+        "payment_context": _clean(erp.get("payment_context")) or _clean(encounter_ctx.get("payment_context") if isinstance(encounter_ctx, dict) else ""),
+        "appointment_context": _clean(erp.get("appointment_context")) or _clean(encounter_ctx.get("appointment_context") if isinstance(encounter_ctx, dict) else ""),
+        "doctor_confirmation_pending": _pending_confirmation_text(draft),
         "personal_history_diet": personal_diet_text,
         "personal_history_sleep": personal_sleep_text,
         "personal_history_details": _clean(erp.get("personal_history_details")) or personal_details_text,

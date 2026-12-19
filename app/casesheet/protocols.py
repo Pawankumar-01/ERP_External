@@ -216,6 +216,10 @@ def enrich_string_item(text: str) -> str:
     if not canon:
         return text
     template = protocol_standard_instructions(canon)
+    # The doctor's own sentence wins.  Only a bare mention ("oil pulling")
+    # is expanded with the clinic template.
+    if len(text.split()) > len(canon.split()) + 2:
+        return text
     if template and template[:30].lower() not in text.lower():
         return f"{canon}:\n{template}"
     if canon.lower() not in text.lower():
@@ -306,3 +310,48 @@ def enrich_section_data(section: str, data: Dict[str, Any]) -> Dict[str, Any]:
             enriched["plan"] = new_plan
 
     return enriched
+
+
+_STOP_WORDS = ("stop", "discontinue", "only for", "until", "then stop")
+
+
+def continue_last_week_dose(items: Any) -> Any:
+    """Carry each supplement's last dictated weekly dose through week 8.
+
+    Doctors say "one twice daily from the third week" to mean "until the end".
+    Skipped when there is nothing dictated, for SOS/reserve items, when a
+    limited duration or an explicit stop was recorded, or for already-full
+    schedules. The week the continuation starts from is recorded in
+    ``weeks_continued_from`` so the review UI can show it.
+    """
+    if not isinstance(items, list):
+        return items
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        weeks = item.get("weeks")
+        if not isinstance(weeks, list) or len(weeks) != 8:
+            continue
+        if str(item.get("frequency") or "").strip().upper() == "SOS":
+            continue
+        if str(item.get("duration") or "").strip():
+            continue
+        remarks = str(item.get("remarks") or "").lower()
+        if any(word in remarks for word in _STOP_WORDS):
+            continue
+        last = None
+        for index, value in enumerate(weeks):
+            text = str(value or "").strip()
+            if text and text != "--":
+                last = index
+        if last is None or last == 7:
+            continue
+        carried = weeks[last]
+        changed = False
+        for index in range(last + 1, 8):
+            if not str(weeks[index] or "").strip():
+                weeks[index] = carried
+                changed = True
+        if changed:
+            item["weeks_continued_from"] = last + 1
+    return items
