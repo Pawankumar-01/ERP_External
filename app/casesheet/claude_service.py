@@ -193,6 +193,15 @@ def _section_guidance(section: str) -> str:
     return guidance.strip()
 
 
+def _has_content(result: Any) -> bool:
+    content = result.get("content") if isinstance(result, dict) else None
+    return isinstance(content, list) and any(
+        isinstance(item, dict)
+        and (item.get("type") == "tool_use" or str(item.get("text") or "").strip())
+        for item in content
+    )
+
+
 def _find_output_object(value: Any) -> Optional[dict[str, Any]]:
     if not isinstance(value, dict):
         return None
@@ -378,8 +387,17 @@ class ClaudeCasesheetService:
         }
 
         response = await self._post_with_retry(client, headers, payload)
-
         result = response.json()
+        if response.status_code == 200 and not _has_content(result):
+            # An empty reply (no tool call, no text) is a transient provider
+            # outcome; one more attempt usually returns the tool call.
+            logger.warning(
+                "Claude returned no content (stop_reason=%s, usage=%s); retrying once",
+                result.get("stop_reason"), result.get("usage"),
+            )
+            await asyncio.sleep(2.0)
+            response = await self._post_with_retry(client, headers, payload)
+            result = response.json()
         tool_use = next(
             (
                 item
@@ -406,9 +424,24 @@ class ClaudeCasesheetService:
                         if isinstance(item.get("input"), dict) else [],
                         "text_preview": str(item.get("text") or "")[:200],
                     })
+            stop_reason = result.get("stop_reason")
+            logger.error(
+                "Claude extraction produced no sections: stop_reason=%s usage=%s shapes=%s",
+                stop_reason, result.get("usage"), response_shapes,
+            )
+            if stop_reason == "max_tokens":
+                detail = (
+                    "the reply was cut off at the token limit "
+                    f"({settings.CASE_CLAUDE_MAX_TOKENS}); raise CASE_CLAUDE_MAX_TOKENS"
+                )
+            elif stop_reason == "refusal":
+                detail = "the model declined to process this transcript"
+            else:
+                detail = f"stop_reason={stop_reason}"
             raise RuntimeError(
-                "Claude response has no sections object; response_shapes="
-                + json.dumps(response_shapes, ensure_ascii=False)
+                f"Claude returned no casesheet data ({detail}). Try again; if it "
+                "keeps failing, shorten the transcript or contact support. "
+                "response_shapes=" + json.dumps(response_shapes, ensure_ascii=False)
             )
 
         sections = output.get("sections")

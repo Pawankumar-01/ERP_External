@@ -251,3 +251,49 @@ class ClarificationNormalizationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EmptyContentRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_reply_is_retried_once_then_succeeds(self):
+        from app.casesheet import claude_service as cs
+        CONSULTATION_SECTIONS = cs.CONSULTATION_SECTIONS
+
+        good = {"content": [{"type": "tool_use", "name": cs._TOOL_NAME, "input": {
+            "sections": {k: {} for k in CONSULTATION_SECTIONS}, "clarifications": []}}],
+            "usage": {}}
+        empty = {"content": [], "stop_reason": "end_turn", "usage": {}}
+        replies = [empty, good]
+
+        class R:
+            def __init__(self, body):
+                self.status_code, self._b, self.headers = 200, body, {}
+            def json(self):
+                return self._b
+
+        service = cs.ClaudeCasesheetService()
+        service._post_with_retry = mock.AsyncMock(side_effect=lambda *a: R(replies.pop(0)))
+        with mock.patch.object(cs.settings, "ANTHROPIC_API_KEY", "k"), \
+             mock.patch.object(cs.settings, "CASE_CLAUDE_ENABLED", True), \
+             mock.patch.object(cs.settings, "CASE_CLAUDE_MODEL", "m"), \
+             mock.patch("asyncio.sleep", mock.AsyncMock()):
+            out = await service.extract_sections("Doctor said something.")
+        self.assertEqual(service._post_with_retry.await_count, 2)
+        self.assertEqual(set(out["sections"]), set(CONSULTATION_SECTIONS))
+
+    async def test_persistent_empty_reply_gives_actionable_error(self):
+        from app.casesheet import claude_service as cs
+
+        class R:
+            status_code, headers = 200, {}
+            def json(self):
+                return {"content": [], "stop_reason": "max_tokens", "usage": {}}
+
+        service = cs.ClaudeCasesheetService()
+        service._post_with_retry = mock.AsyncMock(return_value=R())
+        with mock.patch.object(cs.settings, "ANTHROPIC_API_KEY", "k"), \
+             mock.patch.object(cs.settings, "CASE_CLAUDE_ENABLED", True), \
+             mock.patch.object(cs.settings, "CASE_CLAUDE_MODEL", "m"), \
+             mock.patch("asyncio.sleep", mock.AsyncMock()):
+            with self.assertRaises(RuntimeError) as ctx:
+                await service.extract_sections("text")
+        self.assertIn("CASE_CLAUDE_MAX_TOKENS", str(ctx.exception))

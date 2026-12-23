@@ -56,8 +56,8 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str = ""
     CASE_CLAUDE_ENABLED: bool = False
     CASE_CLAUDE_MODEL: str = ""
-    CASE_CLAUDE_TIMEOUT_SECONDS: float = 90.0
-    CASE_CLAUDE_MAX_TOKENS: int = 12000
+    CASE_CLAUDE_TIMEOUT_SECONDS: float = 600.0
+    CASE_CLAUDE_MAX_TOKENS: int = 64000
     CASE_AUDIO_MAX_MB: int = 100
     # Deterministic post-ASR correction of SGP product/therapy vocabulary
     # (app/casesheet/lexicon.json). Raw ASR text is always kept.
