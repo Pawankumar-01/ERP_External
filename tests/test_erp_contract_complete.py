@@ -200,3 +200,42 @@ class FinalizeDietGateTests(unittest.TestCase):
         from app.casesheet.router import _finalize_error_detail
 
         self.assertEqual(_finalize_error_detail("Unsupported case_type", {}), "Unsupported case_type")
+
+
+class NoRepeatedTextTests(unittest.TestCase):
+    def _map(self, draft):
+        return dict(_map_draft_to_encounter("PAT-1", "DOC-1", None, draft))
+
+    def test_anamnesis_fields_that_restate_the_summary_are_not_printed_again(self):
+        summary = (
+            "Patient first came to the clinic about 18 months ago with irregular periods, "
+            "palpitations, anxiety, insomnia and migraine for about 20 years."
+        )
+        out = self._map({"anamnesis": {
+            "summary": summary,
+            "onset": {"summary": summary},
+            "relevant_context": summary.replace("first came", "came"),
+            "duration_total": "Menstrual complaints at least 2 years",
+            "associated_symptoms": ["Abdominal bloating"],
+        }})
+        text = out["anamnesis"]
+        self.assertEqual(text.count("palpitations"), 1)
+        self.assertNotIn("Onset", text)
+        self.assertNotIn("Relevant Context", text)
+        self.assertIn("Menstrual complaints at least 2 years", text)
+        self.assertIn("Abdominal bloating", text)
+
+    def test_new_information_in_other_fields_is_kept(self):
+        out = self._map({"anamnesis": {
+            "summary": "Knee pain for ten months.",
+            "relevant_context": "Previously treated on the SGP protocol, now restarting.",
+        }})
+        self.assertIn("Previously treated on the SGP protocol", out["anamnesis"])
+
+    def test_tests_advised_repeats_and_fragments_are_merged(self):
+        out = self._map({
+            "assessment_and_plan": {"plan": {"investigations": ["CBC", "TSH", "CBC"]}},
+            "investigation_reports": {"investigations_advised": ["TSH", "ESR"]},
+        })
+        items = [i.strip() for i in out["investigations_advised"].split(",")]
+        self.assertEqual(sorted(items), ["CBC", "ESR", "TSH"])

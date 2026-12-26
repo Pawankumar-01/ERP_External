@@ -1,3 +1,4 @@
+import difflib
 
 import hashlib
 import json
@@ -3724,20 +3725,56 @@ def _format_family_history(items: Any) -> str:
     return "\n".join(lines)
 
 
+def _text_key(text: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", _clean(text).casefold())
+
+
+def _is_repeat(candidate: str, seen: list[str]) -> bool:
+    """True when `candidate` only restates text that is already there."""
+    key = _text_key(candidate)
+    if not key:
+        return True
+    for prior in seen:
+        if key in prior:
+            return True
+        if len(key) >= 80 and len(prior) >= 80:
+            # Near-identical long passages (the model re-wording its own summary).
+            if difflib.SequenceMatcher(None, key, prior, autojunk=False).ratio() >= 0.8:
+                return True
+    return False
+
+
+def _unwrap_summary(value: Any) -> Any:
+    """{"summary": "..."} -> "..."; a model sometimes nests a scalar field."""
+    if isinstance(value, dict) and set(value) == {"summary"}:
+        return value["summary"]
+    return value
+
+
 def _format_structured_text(
     data: Any,
     excluded_keys: Optional[set[str]] = None,
+    already_said: str = "",
 ) -> str:
+    """Key: value lines.  With `already_said`, a value that only repeats it (or an
+    earlier line) is left out, so the same dictation is never printed twice."""
     if not isinstance(data, dict):
         return _clean(data)
     excluded = excluded_keys or set()
+    seen = [_text_key(already_said)] if already_said else []
     lines = []
     for key, value in data.items():
         if key in excluded or value in (None, "", [], {}):
             continue
-        text = _clean(value)
-        if text:
-            lines.append(f"{key.replace('_', ' ').title()}: {text}")
+        text = _clean(_unwrap_summary(value))
+        if text.lower().startswith("summary: "):
+            text = text[len("summary: "):].strip()
+        if not text:
+            continue
+        if seen and _is_repeat(text, seen):
+            continue
+        seen.append(_text_key(text))
+        lines.append(f"{key.replace('_', ' ').title()}: {text}")
     return "\n".join(lines)
 
 
@@ -3745,8 +3782,21 @@ def _format_summary_with_details(data: Any) -> str:
     if not isinstance(data, dict):
         return _clean(data)
     summary = _clean(data.get("summary"))
-    details = _format_structured_text(data, excluded_keys={"summary"})
+    details = _format_structured_text(
+        data, excluded_keys={"summary"}, already_said=summary
+    )
     return "\n".join(part for part in (summary, details) if part)
+
+
+def _dedupe_texts(items: Any) -> list[str]:
+    """Drop repeats, and entries that are only part of a longer entry."""
+    texts = [t for t in (_clean(i) for i in _as_list(items)) if t]
+    kept: list[str] = []
+    for text in sorted(texts, key=len, reverse=True):
+        if not _is_repeat(text, [_text_key(k) for k in kept]):
+            kept.append(text)
+    order = {t: i for i, t in enumerate(texts)}
+    return sorted(kept, key=lambda t: order.get(t, 0))
 
 
 def _format_exam_dict(exam: Any, prefix: str = "") -> str:
@@ -4432,11 +4482,10 @@ def _map_draft_to_encounter(
         doc_contact = _clean(fup_details.get("followup_doc_contact"))
         fup_doc_text = f"{doc_name} ({doc_contact})" if (doc_name and doc_contact) else (doc_name or doc_contact)
 
-    investigations_text = _join(plan.get("investigations") if isinstance(plan, dict) else [])
+    investigations_items = list(_as_list(plan.get("investigations") if isinstance(plan, dict) else []))
     if isinstance(inv, dict):
-        inv_advised = _join(inv.get("investigations_advised"))
-        if inv_advised:
-            investigations_text = (investigations_text + ", " if investigations_text else "") + inv_advised
+        investigations_items.extend(_as_list(inv.get("investigations_advised")))
+    investigations_text = ", ".join(_dedupe_texts(investigations_items))
 
     synth_rx = _synthesize_prescription_sheet(draft)
     norm_supp = _normalize_supplements_weeks(draft.get("ayurvedic_supplements"))

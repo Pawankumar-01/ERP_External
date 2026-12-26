@@ -489,7 +489,9 @@ IMPORTANT:
 You are an expert clinical AI extracting Anamnesis / History of Present Illness (HPI) from doctor dictation.
 
 Extraction Rules:
-1. Summary: A clean narrative of how the illness developed over time.
+1. Summary: A concise narrative (about 4 sentences at most) of how the illness developed. Do not paste the dictation.
+   Every other field must hold ONLY what is not already in the summary; never restate the summary in "onset" or "relevant_context".
+   "onset", "duration_total", "progression" and "episode_pattern" are short phrases (strings), never objects.
 2. Mode of Onset: Normalize to ["sudden", "gradual", "traumatic", "spontaneous", "post_infective", "post_procedure", null].
 3. Capture episode patterns, progression, associated symptoms, negative history, and context.
 
@@ -1392,6 +1394,8 @@ Rules:
 - For lab values, capture test name, value, unit, reference range and date if spoken.
 - For imaging, capture modality, region, findings and impression if spoken.
 - Do not interpret abnormality unless the doctor explicitly states it.
+- "investigations_advised" lists ONLY tests the doctor orders now, one short test name per item (e.g. "CBC", "USG abdomen").
+  Reports already done go in the report fields, never in "investigations_advised". Never copy history or narrative into any list.
 
 Schema:
 {

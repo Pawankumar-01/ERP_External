@@ -59,7 +59,8 @@ class SingleSectionClaudeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(cs._section_guidance("chief_complaint")[:150], system_text)
         self.assertNotIn(cs._section_guidance("pulse_diagnosis")[:150], system_text)
         self.assertIn("SUPPLEMENTARY DICTATION MODE", system_text)
-        self.assertEqual(payload["tool_choice"], {"type": "tool", "name": "submit_section"})
+        self.assertEqual(payload["tool_choice"], {"type": "auto"})
+        self.assertIn("submit_section tool", payload["messages"][0]["content"])
         self.assertEqual(out["section_data"], {"complaint": "knee pain"})
 
     async def test_foreign_clarifications_dropped_and_bad_shape_rejected(self):
