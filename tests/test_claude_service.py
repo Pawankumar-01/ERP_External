@@ -80,9 +80,7 @@ class ClaudeCasesheetServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Preserve legitimate Sanskrit", system_text)
         self.assertEqual(request_payload["system"][-1]["cache_control"], {"type": "ephemeral"})
         self.assertEqual(request_payload["tools"][-1]["cache_control"], {"type": "ephemeral"})
-        self.assertEqual(
-            request_payload["tool_choice"], {"type": "tool", "name": "submit_casesheet"}
-        )
+        self.assertEqual(request_payload["tool_choice"], {"type": "auto"})
         self.assertIn(
             "doctor-reviewed consultation transcript",
             request_payload["messages"][0]["content"],

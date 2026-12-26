@@ -365,7 +365,7 @@ class ClaudeCasesheetService:
             ],
             # Force the structured tool call; avoids free-text answers that
             # need a fallback parse (or a manual retry).
-            "tool_choice": {"type": "tool", "name": _TOOL_NAME},
+            "tool_choice": {"type": "auto"},
             "messages": [
                 {
                     "role": "user",
@@ -387,6 +387,11 @@ class ClaudeCasesheetService:
         }
 
         response = await self._post_with_retry(client, headers, payload)
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"Anthropic casesheet request failed with HTTP {response.status_code}: "
+                f"{response.text.strip()}"
+            )
         result = response.json()
         if response.status_code == 200 and not _has_content(result):
             # An empty reply (no tool call, no text) is a transient provider
@@ -553,7 +558,7 @@ async def _resolve_clarification(
             "description": "Return the minimal field updates that settle the question.",
             "input_schema": _resolve_tool_schema(),
         }],
-        "tool_choice": {"type": "tool", "name": _RESOLVE_TOOL},
+        "tool_choice": {"type": "auto"},
         "messages": [{
             "role": "user",
             "content": (
@@ -678,7 +683,7 @@ async def _extract_single_section(
             "description": f"Return only the new facts for the '{section}' section.",
             "input_schema": _single_section_tool_schema(section),
         }],
-        "tool_choice": {"type": "tool", "name": _SINGLE_SECTION_TOOL},
+        "tool_choice": {"type": "auto"},
         "messages": [{
             "role": "user",
             "content": (
